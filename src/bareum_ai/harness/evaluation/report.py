@@ -10,7 +10,14 @@ RESULTS_DIR = "eval/results"
 
 _TABLES = ("by_rule", "by_axis", "by_doc_type", "by_provenance", "by_judgment")
 _COUNTS = (
-    "counts", "article_check", "not_executable", "suppressed", "out_of_coverage", "elapsed_ms",
+    "counts",
+    "article_check",
+    "not_executable",
+    "suppressed",
+    "out_of_coverage",
+    "hold_label",
+    "excluded",
+    "elapsed_ms",
 )
 
 

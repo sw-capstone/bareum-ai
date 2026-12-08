@@ -31,7 +31,6 @@ from eval_helpers import (
 )
 
 
-CATEGORIES = categories(manifest())
 
 
 @pytest.fixture(scope="module")
@@ -134,32 +133,41 @@ def test_run_record_outside_the_split_stops(tmp_path):
 
 def test_matching_inputs_pass_consistency(make_set, rows, catalog):
     found = make_set("dev", [answer("i1")], [coverage(["FMT-01"]), coverage(["FMT-02"], CLEAN_GROUP)])
-    check_consistency([found], rows([prediction()]), (), catalog, CATEGORIES)
+    check_consistency([found], rows([prediction()]), (), catalog)
 
 
 def test_prediction_from_another_parse_stops(make_set, rows, catalog):
     found = make_set("dev", [answer("i1")])
     with pytest.raises(InputError, match="instance_id"):
-        check_consistency([found], rows([prediction(parsed_sha256=OTHER_SHA)]), (), catalog, CATEGORIES)
+        check_consistency([found], rows([prediction(parsed_sha256=OTHER_SHA)]), (), catalog)
 
 
-def test_coverage_from_another_parse_stops(make_set, catalog):
-    found = make_set("dev", [answer("i1")], [coverage(["FMT-01"], parsed_sha256=OTHER_SHA)])
-    with pytest.raises(InputError, match="instance_id"):
-        check_consistency([found], (), (), catalog, CATEGORIES)
+def test_same_document_in_two_answer_files_stops(make_set, catalog):
+    sets = [make_set("a", [answer("i1")]), make_set("b", [], [coverage(["FMT-01"])])]
+    with pytest.raises(InputError, match="instance_id의 문서가 두 번"):
+        check_consistency(sets, (), (), catalog)
+
+
+def test_same_document_from_another_parse_stops(make_set, catalog):
+    sets = [
+        make_set("a", [answer("i1")]),
+        make_set("b", [], [coverage(["FMT-01"], parsed_sha256=OTHER_SHA)]),
+    ]
+    with pytest.raises(InputError, match="parsed_sha256"):
+        check_consistency(sets, (), (), catalog)
 
 
 def test_label_id_is_unique_across_files(make_set, catalog):
-    sets = [make_set("a", [answer("i1")]), make_set("b", [answer("i1", anchor=sentence(2))])]
+    sets = [make_set("a", [answer("i1")]), make_set("b", [answer("i1", instance_id="inj:1", parsed_sha256=OTHER_SHA)])]
     with pytest.raises(InputError, match="label_id"):
-        check_consistency(sets, (), (), catalog, CATEGORIES)
+        check_consistency(sets, (), (), catalog)
 
 
 def test_injected_copy_is_its_own_document(make_set, rows, catalog):
     # 원본과 주입 사본은 group_id·variant가 같고 instance_id와 파싱 해시가 다르다.
     copy = {"instance_id": "inj:1", "parsed_sha256": OTHER_SHA}
     found = make_set("dev", [answer("i1"), answer("i2", **copy)])
-    check_consistency([found], rows([prediction(), prediction(**copy)]), (), catalog, CATEGORIES)
+    check_consistency([found], rows([prediction(), prediction(**copy)]), (), catalog)
 
 
 @pytest.mark.parametrize(
@@ -169,7 +177,7 @@ def test_one_instance_is_one_document(make_set, rows, catalog, over):
     found = make_set("dev", [answer("i1")])
     moved = prediction(**{**over, "instance_id": instance_of()})
     with pytest.raises(InputError, match="instance_id"):
-        check_consistency([found], rows([moved]), (), catalog, CATEGORIES)
+        check_consistency([found], rows([moved]), (), catalog)
 
 
 @pytest.fixture
@@ -214,7 +222,7 @@ def test_run_record_from_another_parse_stops(make_set, runs, catalog):
     found = make_set("dev", [answer("i1")])
     with pytest.raises(InputError, match="instance_id"):
         check_consistency(
-            [found], (), runs([run_record(parsed_sha256=OTHER_SHA)]), catalog, CATEGORIES
+            [found], (), runs([run_record(parsed_sha256=OTHER_SHA)]), catalog
         )
 
 
@@ -224,26 +232,20 @@ def test_categories_come_from_manifest_as_nfc():
     assert categories(found)[DEV_GROUP] == "결과보고서"
 
 
-def test_doc_type_must_be_the_manifest_category(make_set, catalog):
-    found = make_set("dev", [answer("i1", doc_type="결과")])
-    with pytest.raises(InputError, match="doc_type"):
-        check_consistency([found], (), (), catalog, CATEGORIES)
-
-
 def test_two_answers_on_one_exact_anchor_stop(make_set, catalog):
     found = make_set("dev", [answer("i1"), answer("i2", expected="compliant")])
     with pytest.raises(InputError, match="같은 위치"):
-        check_consistency([found], (), (), catalog, CATEGORIES)
+        check_consistency([found], (), (), catalog)
 
 
 @pytest.mark.parametrize("second", ["violation", "hold", "discard", "not_executable"])
 def test_two_predictions_on_one_exact_anchor_stop(make_set, rows, catalog, second):
     found = make_set("dev", [answer("i1")])
     with pytest.raises(InputError, match="같은 위치"):
-        check_consistency([found], rows([prediction(), prediction(outcome=second)]), (), catalog, CATEGORIES)
+        check_consistency([found], rows([prediction(), prediction(outcome=second)]), (), catalog)
 
 
 def test_span_scopes_may_repeat_an_anchor(make_set, rows, catalog):
     found = make_set("dev", [answer("i1", "FMT-04", span(0, 5))])
     twice = rows([prediction("FMT-04", span(0, 5)), prediction("FMT-04", span(0, 5))])
-    check_consistency([found], twice, (), catalog, CATEGORIES)
+    check_consistency([found], twice, (), catalog)

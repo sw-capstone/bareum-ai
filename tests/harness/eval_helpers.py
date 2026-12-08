@@ -63,17 +63,17 @@ def _document(over: dict) -> dict:
 
 
 def answer(label_id: str, rule_id: str = "FMT-01", anchor: dict | None = None, **over) -> dict:
-    category = over.get("group_id", DEV_GROUP).split("/", 1)[0]
+    """라벨 하나. write_answer_set이 문서별 한 줄(items[])로 묶는다.
+
+    anchor는 예측과 같은 모양으로 받는다. expected는 kind로, provenance는 라벨 origin으로 쓴다.
+    """
     return {
         "label_id": label_id,
         "rule_id": rule_id,
         **_document(over),
-        "doc_type": category,
         "anchor": sentence(1) if anchor is None else anchor,
         "expected": "violation",
         "provenance": "synthetic",
-        "synth": {"tier": "A", "corrupt_fn": "date_format", "variant": "slash"},
-        "answers_version": "synthetic-1",
         **over,
     }
 
@@ -112,12 +112,57 @@ def write_jsonl(path: Path, rows: list[dict]) -> Path:
     return path
 
 
+_DOC_KEYS = ("instance_id", "group_id", "variant", "parsed_sha256")
+_KIND = {"violation": "violation", "compliant": "boundary_normal"}
+
+
+def _item(row: dict) -> dict:
+    anchor = row["anchor"]
+    if "start" in anchor:
+        location = {"spans": [anchor]}
+    else:
+        location = dict(anchor)
+    item = {
+        "label_id": row["label_id"],
+        "rule_id": row["rule_id"],
+        "kind": _KIND.get(row["expected"], row["expected"]),
+        **location,
+    }
+    if row["provenance"] is not None:
+        item["origin"] = row["provenance"]
+    return item
+
+
+def document_line(row: dict, checked_rules: list[str], items: list[dict], excluded=()) -> dict:
+    """팀 데이터셋 형식의 정답 한 줄."""
+    return {
+        "instance_id": row["instance_id"],
+        "base_document_id": "doc_합성",
+        "origin": "original",
+        "group_id": row["group_id"],
+        "variant": row["variant"],
+        "snapshot": {"parsed_content_sha256": row["parsed_sha256"], "pdf_sha256": OTHER_SHA},
+        "input_sha256": OTHER_SHA,
+        "span_basis": "block.text",
+        "checked_rules": checked_rules,
+        "excluded": list(excluded),
+        "items": items,
+    }
+
+
 def write_answer_set(directory: Path, name: str, answers: list[dict], covered: list[dict]) -> Path:
-    path = write_jsonl(directory / f"{name}.jsonl", answers)
-    (directory / f"{name}.coverage.json").write_text(
-        json.dumps(covered, ensure_ascii=False), encoding="utf-8"
-    )
-    return path
+    """라벨과 전수 라벨링 범위를 문서(입력 문서의 group_id·variant·해시)별 한 줄로 묶는다."""
+    lines = {}
+    for row in (*covered, *answers):
+        key = tuple(row[k] for k in _DOC_KEYS)
+        lines.setdefault(key, document_line(row, [], []))
+    for row in covered:
+        line = lines[tuple(row[k] for k in _DOC_KEYS)]
+        line["checked_rules"].extend(row["rules"])
+        line["excluded"].extend(row.get("excluded", []))
+    for row in answers:
+        lines[tuple(row[k] for k in _DOC_KEYS)]["items"].append(_item(row))
+    return write_jsonl(directory / f"{name}.jsonl", list(lines.values()))
 
 
 def load_answers(directory: Path, catalog, rows: list[dict], covered: list[dict] | None = None):

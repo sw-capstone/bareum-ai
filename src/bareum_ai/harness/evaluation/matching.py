@@ -12,7 +12,7 @@ from .inputs import Answer, Prediction, Span
 
 # 매칭, Case 변환, 억제 처리(설계 3절)가 바뀌어 같은 입력의 숫자가 달라질 수 있으면 올린다.
 # 결과의 meta에 남기며, 버전이 같은 결과끼리만 비교한다.
-MATCHING_POLICY_VERSION = "1"
+MATCHING_POLICY_VERSION = "2"  # 2: 팀 데이터셋 형식(boundary_normal, hold 라벨, excluded)
 
 
 @dataclass(frozen=True)
@@ -125,5 +125,5 @@ def _refuse_ambiguous_tie(open_pairs: list, answers: list, predictions: list) ->
 def _traits(item: Answer | Prediction) -> tuple:
     """결과 숫자에 영향을 주는 값. 모두 같으면 어느 쪽을 골라도 결과가 같다."""
     if isinstance(item, Answer):
-        return item.anchor, item.expected, item.doc_type, item.provenance
+        return item.anchor, item.expected, item.provenance
     return item.anchor, item.outcome, item.hold_reason

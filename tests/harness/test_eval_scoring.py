@@ -2,9 +2,9 @@ import pytest
 
 from bareum_ai.harness.evaluation.catalog import load_catalog
 from bareum_ai.harness.evaluation.errors import InputError
-from bareum_ai.harness.evaluation.scoring import score
+from bareum_ai.harness.evaluation.scoring import Labels, score
 from bareum_ai.harness.evaluation.split_guard import categories
-from bareum_ai.harness.metrics import COMPLIANT, HOLD, SHOULD_HOLD, VIOLATION, Case
+from bareum_ai.harness.metrics import COMPLIANT, HOLD, VIOLATION, Case
 from eval_helpers import (
     CLEAN_GROUP,
     DEV_GROUP,
@@ -15,6 +15,7 @@ from eval_helpers import (
     manifest,
     prediction,
     sentence,
+    span,
 )
 
 CATEGORIES = categories(manifest())
@@ -31,14 +32,14 @@ def run(tmp_path, catalog):
         covered_rows = [coverage(list(covered))] if covered else []
         found = load_answers(tmp_path, catalog, answers, covered_rows)
         return score(
-            found.answers,
-            found.coverage,
-            load_predictions(tmp_path, catalog, predictions),
-            catalog,
-            CATEGORIES,
+            labels(found), load_predictions(tmp_path, catalog, predictions), catalog, CATEGORIES
         )
 
     return run
+
+
+def labels(found) -> Labels:
+    return Labels(found.answers, found.holds, found.coverage, found.excluded)
 
 
 def cases(result) -> list[Case]:
@@ -52,13 +53,13 @@ def cases(result) -> list[Case]:
     ("outcome", "predicted"),
     [("violation", VIOLATION), ("hold", HOLD), ("discard", COMPLIANT)],
 )
-@pytest.mark.parametrize("expected", [VIOLATION, COMPLIANT, SHOULD_HOLD])
+@pytest.mark.parametrize("expected", [VIOLATION, COMPLIANT])
 def test_matched_prediction(run, expected, outcome, predicted):
     result = run([answer("i1", expected=expected)], [prediction(outcome=outcome)])
     assert cases(result) == [Case(expected, predicted)]
 
 
-@pytest.mark.parametrize("expected", [VIOLATION, COMPLIANT, SHOULD_HOLD])
+@pytest.mark.parametrize("expected", [VIOLATION, COMPLIANT])
 def test_answer_without_prediction_is_scored_as_compliant(run, expected):
     assert cases(run([answer("i1", expected=expected)], [])) == [Case(expected, COMPLIANT)]
 
@@ -112,7 +113,7 @@ def test_not_executable_makes_no_case_and_is_counted_with_and_without_answer(run
 # suppresses
 
 
-@pytest.mark.parametrize("expected", [VIOLATION, COMPLIANT, SHOULD_HOLD])
+@pytest.mark.parametrize("expected", [VIOLATION, COMPLIANT])
 def test_correct_suppressor_leaves_out_the_suppressed_answers(run, expected):
     result = run(
         [answer("i1", "FMT-07"), answer("i2", "FMT-01", expected=expected)],
@@ -130,16 +131,13 @@ def test_wrong_suppressor_does_not_hide_the_miss(run, covered):
     assert result.suppressed == 0
 
 
-@pytest.mark.parametrize("suppressor_expected", [COMPLIANT, SHOULD_HOLD])
-@pytest.mark.parametrize("expected", [VIOLATION, COMPLIANT, SHOULD_HOLD])
-def test_suppressor_matched_to_a_non_violation_answer_hides_nothing(
-    run, suppressor_expected, expected
-):
+@pytest.mark.parametrize("expected", [VIOLATION, COMPLIANT])
+def test_suppressor_matched_to_a_non_violation_answer_hides_nothing(run, expected):
     result = run(
-        [answer("i1", "FMT-07", expected=suppressor_expected), answer("i2", expected=expected)],
+        [answer("i1", "FMT-07", expected=COMPLIANT), answer("i2", expected=expected)],
         [prediction("FMT-07")],
     )
-    assert cases(result) == [Case(suppressor_expected, VIOLATION), Case(expected, COMPLIANT)]
+    assert cases(result) == [Case(COMPLIANT, VIOLATION), Case(expected, COMPLIANT)]
     assert result.suppressed == 0
 
 
@@ -198,7 +196,7 @@ def test_original_copies_and_both_variants_belong_to_one_group(tmp_path, catalog
         [answer("a"), answer("injected", instance_id="inj:1"), answer("b", variant="B")],
         [coverage(["FMT-01"], CLEAN_GROUP)],
     )
-    result = score(found.answers, found.coverage, (), catalog, CATEGORIES)
+    result = score(labels(found), (), catalog, CATEGORIES)
     # 정답 없이 범위만 있는 쌍도 센다
     assert result.groups == {DEV_GROUP, CLEAN_GROUP}
     assert [s.group_id for s in result.cases] == [DEV_GROUP] * 3
@@ -262,5 +260,80 @@ def test_added_case_takes_manifest_category_and_has_no_provenance(tmp_path, cata
     predicted = load_predictions(
         tmp_path, catalog, [prediction(group_id=group_id, anchor=sentence(9))]
     )
-    added = score(found.answers, found.coverage, predicted, catalog, CATEGORIES).cases[-1]
+    added = score(labels(found), predicted, catalog, CATEGORIES).cases[-1]
     assert (added.from_answer, added.doc_type, added.provenance) == (False, doc_type, None)
+
+
+# 팀 데이터셋 형식의 hold 라벨과 excluded
+
+
+def test_hold_label_takes_out_the_matching_prediction(run):
+    result = run(
+        [answer("i1", anchor=sentence(2), expected="hold")],
+        [prediction(anchor=sentence(2)), prediction(anchor=sentence(3), outcome="hold")],
+    )
+    assert cases(result) == [Case(COMPLIANT, HOLD)]
+    assert result.hold_label == 1
+
+
+def test_hold_label_does_not_take_a_prediction_from_a_real_answer(run, catalog):
+    result = run(
+        [answer("i1", "FMT-04", span(0, 10)), answer("i2", "FMT-04", span(0, 9), expected="hold")],
+        [prediction("FMT-04", span(0, 10))],
+        covered=("FMT-04",),
+    )
+    assert cases(result) == [Case(VIOLATION, VIOLATION)]
+    assert result.hold_label == 0
+
+
+def test_unmatched_hold_label_is_not_scored(run):
+    result = run([answer("i1", expected="hold")], [])
+    assert (cases(result), result.hold_label) == ([], 0)
+
+
+@pytest.fixture
+def run_excluded(tmp_path, catalog):
+    def run(answers, predictions, excluded, covered=("FMT-04", "CON-01", "STR-03")):
+        rows = [coverage(list(covered), excluded=excluded)]
+        found = load_answers(tmp_path, catalog, answers, rows)
+        return score(labels(found), load_predictions(tmp_path, catalog, predictions), catalog, CATEGORIES)
+
+    return run
+
+
+@pytest.mark.parametrize("rules", [["*"], ["FMT-04"]])
+def test_excluded_block_takes_out_answers_and_predictions(run_excluded, rules):
+    result = run_excluded(
+        [answer("i1", "FMT-04", span(0, 5, "blk9"))],
+        [prediction("FMT-04", span(0, 5, "blk9")), prediction("FMT-04", span(0, 5))],
+        [{"block_id": "blk9", "rules": rules}],
+    )
+    assert cases(result) == [Case(COMPLIANT, VIOLATION)]
+    assert (result.excluded_answers, result.excluded_predictions) == (1, 1)
+
+
+def test_excluded_rule_list_leaves_other_rules(run_excluded):
+    result = run_excluded(
+        [answer("i1", "FMT-04", span(0, 5, "blk9"))], [], [{"block_id": "blk9", "rules": ["CON-01"]}]
+    )
+    assert cases(result) == [Case(VIOLATION, COMPLIANT)]
+    assert result.excluded_answers == 0
+
+
+def test_span_set_touching_an_excluded_block_is_taken_out(run_excluded):
+    anchor = {"spans": [span(0, 5), span(0, 5, "blk9")]}
+    result = run_excluded([answer("i1", "CON-01", anchor)], [], [{"block_id": "blk9", "rules": ["*"]}])
+    assert (cases(result), result.excluded_answers) == ([], 1)
+
+
+def test_document_scope_is_not_inside_an_excluded_block(run_excluded):
+    result = run_excluded([answer("i1", "STR-03", {})], [], [{"block_id": "blk9", "rules": ["*"]}])
+    assert cases(result) == [Case(VIOLATION, COMPLIANT)]
+
+
+@pytest.mark.parametrize(
+    ("rule_id", "anchor"), [("FMT-01", sentence(1)), ("STR-07", {"section_id": "sec1"})]
+)
+def test_excluded_block_with_sentence_or_section_position_stops(run_excluded, rule_id, anchor):
+    with pytest.raises(InputError, match="excluded"):
+        run_excluded([], [prediction(rule_id, anchor)], [{"block_id": "blk9", "rules": ["*"]}])

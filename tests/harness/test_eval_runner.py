@@ -166,10 +166,7 @@ def test_meta_records_what_is_needed_to_reproduce(files):
     assert result["meta"] == {
         "git_sha": {"bareum-ai": "c" * 40},
         "dirty": False,
-        "answers_sha256": {
-            name: digest(files["answers_dir"] / name)
-            for name in ("format.jsonl", "format.coverage.json")
-        },
+        "answers_sha256": {"format.jsonl": digest(files["answers_dir"] / "format.jsonl")},
         "predictions_sha256": digest(files["predictions_path"]),
         "run_log_sha256": digest(files["run_log_path"]),
         "manifest_sha256": digest(files["manifest_path"]),

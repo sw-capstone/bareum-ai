@@ -55,14 +55,14 @@ def check_consistency(
     predictions: Sequence,
     runs: Sequence[RunRecord],
     catalog: Catalog,
-    doc_types: dict[str, str],
 ) -> None:
-    answers = [a for s in answer_sets for a in s.answers]
+    labels = [a for s in answer_sets for a in (*s.answers, *s.holds)]
     coverage = [c for s in answer_sets for c in s.coverage]
-    _check_one_document_per_instance((*answers, *coverage, *predictions, *runs))
-    _check_unique(answers, lambda a: a.label_id, "같은 label_id가 두 번 있습니다")
+    _check_one_document_per_instance((*labels, *coverage, *predictions, *runs))
+    _check_unique(coverage, lambda c: c.instance_id, "같은 instance_id의 문서가 두 번 있습니다")
+    _check_unique(labels, lambda a: a.label_id, "같은 label_id가 두 번 있습니다")
     _check_unique(
-        [a for a in answers if catalog.is_exact(a.rule_id)],
+        [a for a in labels if catalog.is_exact(a.rule_id)],
         _position,
         "같은 위치에 정답이 둘 이상입니다",
     )
@@ -71,12 +71,6 @@ def check_consistency(
         _position,
         "같은 위치에 예측이 둘 이상입니다",
     )
-    for a in answers:
-        if a.doc_type != doc_types[a.doc[0]]:
-            raise InputError(
-                f"{a.source}: doc_type이 manifest category와 다릅니다: "
-                f"{a.doc_type} != {doc_types[a.doc[0]]}"
-            )
 
 
 def completed_runs(

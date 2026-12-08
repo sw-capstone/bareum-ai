@@ -9,7 +9,7 @@ from .scoring import Score, Scored
 
 _HOLD_RATES = ("hold_hit_rate", "over_hold_rate")
 _METRICS = ("precision", "recall", "f1", "false_positive_rate", *_HOLD_RATES)
-_EXPECTED_LABELS = ("violation", "compliant", "should_hold")
+_EXPECTED_LABELS = ("violation", "compliant", "should_hold")  # 지금 정답 형식에는 should_hold가 없다
 _GROUP_METRICS = ("precision", "recall")
 
 
@@ -37,6 +37,8 @@ def aggregate(score: Score) -> dict:
         },
         "suppressed": {"count": score.suppressed},
         "out_of_coverage": {"count": score.out_of_coverage},
+        "hold_label": {"count": score.hold_label},
+        "excluded": {"answers": score.excluded_answers, "predictions": score.excluded_predictions},
     }
 
 

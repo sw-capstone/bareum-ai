@@ -1,7 +1,12 @@
-"""정답·전수 라벨링 범위·예측·실행 기록 파일을 읽고 형식을 확인한다.
+"""정답·예측·실행 기록 파일을 읽고 형식을 확인한다.
 
-정답 파일 형식은 팀 합의 전 잠정안이다. 파일의 필드 이름은 이 모듈만 알고, 다른 모듈은
-여기서 만드는 객체만 쓴다. 정의에 없는 필드는 무시한다.
+정답 파일은 팀 데이터셋 형식이다. 한 줄이 입력 문서 하나이고 라벨은 items[]에 있다.
+파일의 필드 이름은 이 모듈만 알고, 다른 모듈은 여기서 만드는 객체만 쓴다. 정의에 없는 필드는 무시한다.
+
+데이터셋 형식에서 아직 정하지 않은 것은 추측하지 않고 측정을 멈춘다.
+- 문장 규칙 라벨에 sentence_id가 없는 경우, 섹션 규칙 라벨에 section_id가 없는 경우
+- excluded 블록이 문장·섹션 위치에 걸리는지(scoring에서 확인)
+출처는 라벨 origin과 injection.method를 그대로 쓴다.
 
 instance_id는 입력 문서 하나(원본 또는 주입 사본)를 가리킨다. 원본과 주입 사본은 group_id와
 variant가 같으므로 매칭은 instance_id로 하고, group_id·variant는 분할 판정과 묶음 평균에 쓴다.
@@ -18,8 +23,10 @@ from pathlib import Path
 from .catalog import Catalog
 from .errors import InputError
 
-EXPECTED = ("violation", "compliant", "should_hold")
-PROVENANCE = ("human", "synthetic")
+# 라벨 kind -> 채점 정답. hold는 정답이 아니라 그 규칙·위치의 예측을 채점에서 빼는 라벨이다.
+KINDS = {"violation": "violation", "boundary_normal": "compliant", "hold": "hold"}
+SPAN_BASIS = "block.text"
+UNKNOWN_PROVENANCE = "unknown"
 RUN_STATUSES = ("completed", "failed")
 OUTCOMES = ("violation", "hold", "discard", "not_executable")
 # 하네스 재설계의 hold_reason 목록
@@ -59,11 +66,23 @@ class Answer:
     rule_id: str
     doc: DocKey
     parsed_sha256: str
-    doc_type: str
     anchor: Anchor
-    expected: str
-    provenance: str
+    expected: str  # violation, compliant, hold(채점 제외 라벨)
+    provenance: str  # 라벨 origin, 주입이면 origin:method, 없으면 unknown
     source: str
+
+
+@dataclass(frozen=True)
+class Exclusion:
+    """채점 제외 영역. rules가 None이면 그 블록의 모든 규칙이다."""
+
+    instance_id: str
+    block_id: str
+    rules: frozenset[str] | None
+    source: str
+
+    def covers(self, rule_id: str) -> bool:
+        return self.rules is None or rule_id in self.rules
 
 
 @dataclass(frozen=True)
@@ -105,8 +124,10 @@ class RunRecord:
 @dataclass(frozen=True)
 class AnswerSet:
     name: str
-    answers: tuple[Answer, ...]
-    coverage: tuple[Coverage, ...]
+    answers: tuple[Answer, ...]  # kind hold 라벨은 holds에 따로 둔다
+    holds: tuple[Answer, ...]
+    coverage: tuple[Coverage, ...]  # 문서마다 하나(checked_rules)
+    excluded: tuple[Exclusion, ...]
     sha256: dict[str, str]  # 파일 이름 -> 읽은 바이트의 해시
 
 
@@ -117,21 +138,153 @@ class Rows:
 
 
 def read_answer_set(path: Path, catalog: Catalog) -> AnswerSet:
-    """<이름>.jsonl과 <이름>.coverage.json을 함께 읽는다."""
-    coverage_path = path.with_name(f"{path.stem}.coverage.json")
-    if not coverage_path.is_file():
-        raise InputError(f"전수 라벨링 범위(coverage) 파일이 없습니다: {coverage_path.name}")
     text, digest = _read(path)
-    coverage_text, coverage_digest = _read(coverage_path)
-    answers = tuple(_answer(row, where, catalog) for row, where in _lines(text, path.name))
-    if not answers:
-        raise InputError(f"{path.name}: 정답이 한 건도 없습니다")
+    labels, coverage, excluded = [], [], []
+    for row, where in _lines(text, path.name):
+        document = _document(row, where, catalog)
+        if any(c.instance_id == document.instance_id for c in coverage):
+            raise InputError(f"{where}: 같은 instance_id의 문서가 두 번 있습니다")
+        coverage.append(document)
+        excluded.extend(_exclusions(row, document, where, catalog))
+        labels.extend(_items(row, document, where, catalog))
+    if not coverage:
+        raise InputError(f"{path.name}: 문서가 한 건도 없습니다")
     return AnswerSet(
         path.stem,
-        answers,
-        tuple(_coverage_entries(coverage_text, coverage_path.name, catalog)),
-        {path.name: digest, coverage_path.name: coverage_digest},
+        tuple(a for a in labels if a.expected != "hold"),
+        tuple(a for a in labels if a.expected == "hold"),
+        tuple(coverage),
+        tuple(excluded),
+        {path.name: digest},
     )
+
+
+def _document(row: dict, where: str, catalog: Catalog) -> Coverage:
+    snapshot = row.get("snapshot")
+    if not isinstance(snapshot, dict):
+        raise InputError(f"{where}: snapshot은 객체여야 합니다")
+    if row.get("span_basis", SPAN_BASIS) != SPAN_BASIS:
+        raise InputError(f"{where}: span_basis는 {SPAN_BASIS}여야 합니다: {row['span_basis']!r}")
+    rules = row.get("checked_rules")
+    if not isinstance(rules, list):
+        raise InputError(f"{where}: checked_rules는 목록이어야 합니다")
+    return Coverage(
+        instance_id=_text(row, "instance_id", where),
+        doc=_doc(row, where),
+        parsed_sha256=_text(snapshot, "parsed_content_sha256", f"{where} snapshot"),
+        rules=frozenset(_rule_id(r, catalog, where) for r in rules),
+        source=where,
+    )
+
+
+def _exclusions(row: dict, document: Coverage, where: str, catalog: Catalog) -> Iterator[Exclusion]:
+    entries = row.get("excluded", [])
+    if not isinstance(entries, list):
+        raise InputError(f"{where}: excluded는 목록이어야 합니다")
+    for number, entry in enumerate(entries, start=1):
+        at = f"{where} excluded[{number}]"
+        if not isinstance(entry, dict):
+            raise InputError(f"{at}: 객체여야 합니다")
+        rules = entry.get("rules")
+        if not isinstance(rules, list) or not rules:
+            raise InputError(f"{at}: rules는 비어 있지 않은 목록이어야 합니다")
+        yield Exclusion(
+            instance_id=document.instance_id,
+            block_id=_text(entry, "block_id", at),
+            rules=None if "*" in rules else frozenset(_rule_id(r, catalog, at) for r in rules),
+            source=at,
+        )
+
+
+def _items(row: dict, document: Coverage, where: str, catalog: Catalog) -> Iterator[Answer]:
+    items = row.get("items")
+    if not isinstance(items, list):
+        raise InputError(f"{where}: items는 목록이어야 합니다")
+    method = _injection_method(row, where)
+    for number, item in enumerate(items, start=1):
+        at = f"{where} items[{number}]"
+        if not isinstance(item, dict):
+            raise InputError(f"{at}: 객체여야 합니다")
+        rule_id = _rule_id(_text(item, "rule_id", at), catalog, at)
+        yield Answer(
+            label_id=_text(item, "label_id", at),
+            instance_id=document.instance_id,
+            rule_id=rule_id,
+            doc=document.doc,
+            parsed_sha256=document.parsed_sha256,
+            anchor=_item_anchor(item, rule_id, catalog, at),
+            expected=KINDS[_choice(item, "kind", tuple(KINDS), at)],
+            provenance=_provenance(item, method, at),
+            source=at,
+        )
+
+
+def _injection_method(row: dict, where: str) -> str | None:
+    injection = row.get("injection")
+    if injection is None:
+        return None
+    if not isinstance(injection, dict):
+        raise InputError(f"{where}: injection은 객체여야 합니다")
+    method = injection.get("method")
+    if method is not None and (not isinstance(method, str) or not method):
+        raise InputError(f"{where}: injection.method는 빈 값이 아닌 문자열이어야 합니다")
+    return method
+
+
+def _provenance(item: dict, document_method: str | None, where: str) -> str:
+    """라벨 origin을 그대로 쓰고, 주입 라벨은 방식을 붙인다. 없는 값을 다른 출처로 채우지 않는다."""
+    origin = item.get("origin")
+    if origin is None:
+        return UNKNOWN_PROVENANCE
+    if not isinstance(origin, str) or not origin:
+        raise InputError(f"{where}: origin은 빈 값이 아닌 문자열이어야 합니다")
+    if origin != "injection":
+        return origin
+    method = _injection_method(item, where) or document_method
+    return f"injection:{method}" if method else f"injection:{UNKNOWN_PROVENANCE}"
+
+
+def _item_anchor(item: dict, rule_id: str, catalog: Catalog, where: str) -> Anchor:
+    """라벨 위치를 규칙 범위의 앵커로 바꾼다. 구간은 spans[], 단위 ID는 라벨의 필드다."""
+    scope = catalog.rules[rule_id].scope
+    spans = _item_spans(item, where)
+    if scope == "document":
+        return Anchor()
+    if scope in ("sentence", "section"):
+        key = _UNIT_KEYS[scope]
+        value = item.get(key)
+        if not isinstance(value, str) or not value:
+            raise InputError(
+                f"{where}: {scope} 범위 규칙 {rule_id}의 라벨에 {key}가 없습니다 "
+                "(spans로 맞추는 방법은 아직 정하지 않았습니다)"
+            )
+        return Anchor(unit_id=value)
+    if scope == "block":
+        value = item.get("block_id")
+        if value is None and len({s.block_id for s in spans}) == 1:
+            value = spans[0].block_id
+        if not isinstance(value, str) or not value:
+            raise InputError(f"{where}: block 범위 규칙 {rule_id}의 라벨에서 블록을 정할 수 없습니다")
+        return Anchor(unit_id=value)
+    if scope == "span_level" and len(spans) == 1:
+        return Anchor(spans=spans)
+    if scope == "multi_span" and spans:
+        return Anchor(spans=tuple(sorted(spans)))
+    raise InputError(f"{where}: spans가 {scope} 범위 형식이 아닙니다")
+
+
+def _item_spans(item: dict, where: str) -> tuple[Span, ...]:
+    raw = item.get("spans", [])
+    if not isinstance(raw, list):
+        raise InputError(f"{where}: spans는 목록이어야 합니다")
+    spans = []
+    for entry in raw:
+        located = {k: v for k, v in entry.items() if k != "quote"} if isinstance(entry, dict) else entry
+        span = _span(located)
+        if span is None:
+            raise InputError(f"{where}: spans 항목은 block_id와 0 <= start < end 정수여야 합니다: {entry!r}")
+        spans.append(span)
+    return tuple(spans)
 
 
 def read_predictions(path: Path, catalog: Catalog) -> Rows:
@@ -256,42 +409,6 @@ def _span(raw: object) -> Span | None:
     if type(start) is not int or type(end) is not int or not 0 <= start < end:
         return None
     return Span(block_id, start, end)
-
-
-def _answer(row: dict, where: str, catalog: Catalog) -> Answer:
-    rule_id = _rule_id(_text(row, "rule_id", where), catalog, where)
-    _text(row, "answers_version", where)
-    return Answer(
-        label_id=_text(row, "label_id", where),
-        instance_id=_text(row, "instance_id", where),
-        rule_id=rule_id,
-        doc=_doc(row, where),
-        parsed_sha256=_text(row, "parsed_sha256", where),
-        doc_type=unicodedata.normalize("NFC", _text(row, "doc_type", where)),
-        anchor=_anchor(row, rule_id, catalog, where),
-        expected=_choice(row, "expected", EXPECTED, where),
-        provenance=_choice(row, "provenance", PROVENANCE, where),
-        source=where,
-    )
-
-
-def _coverage_entries(text: str, name: str, catalog: Catalog) -> Iterator[Coverage]:
-    parsed = _parse(text, name)
-    entries = [parsed] if isinstance(parsed, dict) else parsed
-    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
-        raise InputError(f"{name}: 객체 하나 또는 객체 목록이어야 합니다")
-    for number, row in enumerate(entries, start=1):
-        where = f"{name}[{number}]"
-        rules = row.get("rules")
-        if not isinstance(rules, list):
-            raise InputError(f"{where}: rules는 목록이어야 합니다")
-        yield Coverage(
-            instance_id=_text(row, "instance_id", where),
-            doc=_doc(row, where),
-            parsed_sha256=_text(row, "parsed_sha256", where),
-            rules=frozenset(_rule_id(r, catalog, where) for r in rules),
-            source=where,
-        )
 
 
 def _prediction(row: dict, where: str, catalog: Catalog) -> Prediction:

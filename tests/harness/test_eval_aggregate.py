@@ -139,8 +139,13 @@ def test_counts_are_reported(answered):
             discard=5,
             exposed_unlisted_citation=6,
             exposed_name_only_citation=7,
+            hold_label=8,
+            excluded_answers=9,
+            excluded_predictions=10,
         )
     )
+    assert found["hold_label"] == {"count": 8}
+    assert found["excluded"] == {"answers": 9, "predictions": 10}
     assert found["not_executable"] == {"count": 3, "with_answer": 1}
     assert found["suppressed"] == {"count": 2}
     assert found["out_of_coverage"] == {"count": 4}

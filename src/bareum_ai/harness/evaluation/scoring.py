@@ -8,7 +8,7 @@ from bareum_ai.harness.metrics import COMPLIANT, HOLD, VIOLATION, Case
 
 from .catalog import Catalog, Rule
 from .errors import InputError
-from .inputs import Answer, Coverage, Prediction
+from .inputs import Answer, Coverage, Exclusion, Prediction
 from .matching import Matching, match
 
 # 매칭된 예측의 outcome -> Case.predicted. not_executable은 Case를 만들지 않는다.
@@ -26,6 +26,14 @@ class Scored:
     group_id: str
 
 
+@dataclass(frozen=True)
+class Labels:
+    answers: Sequence[Answer]
+    holds: Sequence[Answer]  # kind hold: 맞는 예측을 채점에서 뺀다
+    coverage: Sequence[Coverage]
+    excluded: Sequence[Exclusion]
+
+
 @dataclass
 class Score:
     cases: list[Scored] = field(default_factory=list)
@@ -37,39 +45,53 @@ class Score:
     discard: int = 0
     exposed_unlisted_citation: int = 0
     exposed_name_only_citation: int = 0
+    hold_label: int = 0
+    excluded_answers: int = 0
+    excluded_predictions: int = 0
 
 
 def score(
-    answers: Sequence[Answer],
-    coverage: Sequence[Coverage],
-    predictions: Sequence[Prediction],
-    catalog: Catalog,
-    doc_types: Mapping[str, str],
+    labels: Labels, predictions: Sequence[Prediction], catalog: Catalog, doc_types: Mapping[str, str]
 ) -> Score:
-    """doc_types는 group_id -> manifest category. 정답의 doc_type이 같은지는 미리 확인돼 있어야 한다."""
-    result = Score(groups={item.doc[0] for item in (*answers, *coverage)})
+    """doc_types는 group_id -> manifest category."""
+    coverage = labels.coverage
+    result = Score(groups={item.doc[0] for item in (*labels.answers, *coverage)})
     _count_predictions(predictions, result)
     _check_suppression_applied(predictions, catalog)
-    matching = match(answers, predictions, catalog)
+    excluded = {
+        id(item)
+        for item in _excluded(labels.excluded, (*labels.answers, *labels.holds, *predictions), catalog)
+    }
+    answers = [a for a in labels.answers if id(a) not in excluded]
+    holds = [h for h in labels.holds if id(h) not in excluded]
+    kept = [p for p in predictions if id(p) not in excluded]
+    result.excluded_answers = len(labels.answers) - len(answers)
+    result.excluded_predictions = len(predictions) - len(kept)
+    matching = match(answers, kept, catalog)
 
     for a, p in matching.pairs:
         if p.outcome == "not_executable":
             result.not_executable_with_answer += 1
         else:
-            _add_answered(result, a, catalog, _PREDICTED[p.outcome], p.hold_reason)
+            _add_answered(result, a, catalog, doc_types, _PREDICTED[p.outcome], p.hold_reason)
     hidden = _suppressed_by_correct_violations(matching, catalog)
     for a in matching.unmatched_answers:
         if a.rule_id in hidden.get(_place(a, catalog), ()):
             result.suppressed += 1
         else:
-            _add_answered(result, a, catalog, COMPLIANT, None)
+            _add_answered(result, a, catalog, doc_types, COMPLIANT, None)
+
+    # 정답과 맞지 않은 위반·보류 예측 중 hold 라벨과 맞는 것은 채점하지 않는다
+    leftover = [p for p in matching.unmatched_predictions if p.outcome in ("violation", "hold")]
+    held = {id(p) for _, p in match(holds, leftover, catalog).pairs}
+    result.hold_label = len(held)
 
     covered = defaultdict(set)
     for c in coverage:
         covered[c.instance_id].update(c.rules)
-    for p in matching.unmatched_predictions:
-        if p.outcome not in ("violation", "hold"):
-            continue  # discard, not_executable은 건수에만 포함한다
+    for p in leftover:  # discard, not_executable은 건수에만 포함한다
+        if id(p) in held:
+            continue
         if p.rule_id not in covered.get(p.instance_id, ()):
             result.out_of_coverage += 1
             continue
@@ -88,13 +110,18 @@ def score(
 
 
 def _add_answered(
-    result: Score, answer: Answer, catalog: Catalog, predicted: str, hold_reason: str | None
+    result: Score,
+    answer: Answer,
+    catalog: Catalog,
+    doc_types: Mapping[str, str],
+    predicted: str,
+    hold_reason: str | None,
 ) -> None:
     result.cases.append(
         Scored(
             Case(answer.expected, predicted),
             catalog.rules[answer.rule_id],
-            answer.doc_type,
+            doc_types[answer.doc[0]],
             answer.provenance,
             hold_reason,
             from_answer=True,
@@ -144,3 +171,29 @@ def _suppressed_by_correct_violations(matching: Matching, catalog: Catalog) -> d
         if a.expected == VIOLATION and p.outcome == "violation":
             hidden[_place(p, catalog)].update(catalog.rules[p.rule_id].suppresses)
     return hidden
+
+
+def _excluded(exclusions: Sequence[Exclusion], items: Sequence, catalog: Catalog) -> list:
+    """excluded 블록에 걸리는 라벨·예측. 문서 범위 규칙은 블록에 속하지 않아 빼지 않는다.
+
+    문장·섹션 위치는 블록과의 관계를 알 수 없으므로, 그 규칙이 제외 대상인 문서에 있으면 멈춘다.
+    """
+    by_instance = defaultdict(list)
+    for e in exclusions:
+        by_instance[e.instance_id].append(e)
+    found = []
+    for item in items:
+        rules = [e for e in by_instance.get(item.instance_id, ()) if e.covers(item.rule_id)]
+        if not rules:
+            continue
+        scope = catalog.rules[item.rule_id].scope
+        if scope == "document":
+            continue
+        if scope in ("sentence", "section"):
+            raise InputError(
+                f"{item.source}: {scope} 위치가 excluded 블록({rules[0].source})에 걸리는지 알 수 없습니다"
+            )
+        blocks = {item.anchor.unit_id} if scope == "block" else {s.block_id for s in item.anchor.spans}
+        if blocks & {e.block_id for e in rules}:
+            found.append(item)
+    return found

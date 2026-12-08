@@ -17,14 +17,12 @@ from bareum_ai.harness.evaluation.inputs import (
 from eval_helpers import (
     DEV_GROUP,
     SHA,
-    answer,
-    coverage,
+    document_line,
     instance_of,
     prediction,
     run_record,
     sentence,
     span,
-    write_answer_set,
     write_jsonl,
 )
 
@@ -34,9 +32,25 @@ def catalog():
     return load_catalog()
 
 
-def read_one_answer(tmp_path, catalog, row):
-    path = write_answer_set(tmp_path, "set", [row], [coverage(["FMT-01"])])
-    return read_answer_set(path, catalog).answers[0]
+def item(label_id="i1", rule_id="FMT-01", kind="violation", **over) -> dict:
+    return {"label_id": label_id, "rule_id": rule_id, "kind": kind, **sentence(1), "origin": "agent", **over}
+
+
+def line(items=None, **over) -> dict:
+    row = document_line(
+        {"instance_id": instance_of(), "group_id": DEV_GROUP, "variant": "A", "parsed_sha256": SHA},
+        ["FMT-01"],
+        [item()] if items is None else items,
+    )
+    return {**row, **over}
+
+
+def read_lines(tmp_path, catalog, *rows):
+    return read_answer_set(write_jsonl(tmp_path / "set.jsonl", list(rows)), catalog)
+
+
+def read_one_answer(tmp_path, catalog, labeled):
+    return read_lines(tmp_path, catalog, line([labeled])).answers[0]
 
 
 def read_one_prediction(tmp_path, catalog, row):
@@ -59,83 +73,162 @@ def test_unknown_match_method_in_rules_spec_stops(monkeypatch):
         load_catalog()
 
 
-def test_answer_fields_are_read(tmp_path, catalog):
-    a = read_one_answer(tmp_path, catalog, answer("i1"))
+def test_document_line_is_read(tmp_path, catalog):
+    found = read_lines(tmp_path, catalog, line())
+    [a] = found.answers
     assert (a.label_id, a.instance_id, a.rule_id, a.expected, a.provenance) == (
-        "i1", instance_of(), "FMT-01", "violation", "synthetic",
+        "i1", instance_of(), "FMT-01", "violation", "agent",
     )
-    assert a.doc == (DEV_GROUP, "A")
-    assert a.anchor == Anchor(unit_id="s1")
-    assert a.parsed_sha256 == SHA
+    assert (a.doc, a.parsed_sha256, a.anchor) == ((DEV_GROUP, "A"), SHA, Anchor(unit_id="s1"))
+    [c] = found.coverage
+    assert (c.instance_id, c.rules, c.parsed_sha256) == (instance_of(), frozenset({"FMT-01"}), SHA)
+    assert (found.holds, found.excluded) == ((), ())
+    assert found.sha256 == {"set.jsonl": hashlib.sha256((tmp_path / "set.jsonl").read_bytes()).hexdigest()}
 
 
-def test_group_id_and_doc_type_are_compared_as_nfc(tmp_path, catalog):
-    row = answer("i1", group_id=unicodedata.normalize("NFD", DEV_GROUP))
-    found = read_one_answer(tmp_path, catalog, row)
-    assert (found.doc, found.doc_type) == ((DEV_GROUP, "A"), "결과보고서")
+def test_group_id_is_compared_as_nfc(tmp_path, catalog):
+    row = line(group_id=unicodedata.normalize("NFD", DEV_GROUP))
+    assert read_lines(tmp_path, catalog, row).coverage[0].doc == (DEV_GROUP, "A")
 
 
-def test_answer_set_hashes_both_files(tmp_path, catalog):
-    path = write_answer_set(tmp_path, "set", [answer("i1")], [coverage(["FMT-01"])])
-    found = read_answer_set(path, catalog)
-    assert found.sha256 == {
-        name: hashlib.sha256((tmp_path / name).read_bytes()).hexdigest()
-        for name in ("set.jsonl", "set.coverage.json")
-    }
+def test_document_without_items_is_a_checked_clean_document(tmp_path, catalog):
+    found = read_lines(tmp_path, catalog, line([]))
+    assert found.answers == ()
     assert found.coverage[0].rules == frozenset({"FMT-01"})
 
 
-def test_missing_coverage_file_is_rejected(tmp_path, catalog):
-    path = write_jsonl(tmp_path / "set.jsonl", [answer("i1")])
-    with pytest.raises(InputError, match="coverage"):
-        read_answer_set(path, catalog)
+@pytest.mark.parametrize(("kind", "expected"), [("violation", "violation"), ("boundary_normal", "compliant")])
+def test_kind_becomes_the_expected_label(tmp_path, catalog, kind, expected):
+    assert read_one_answer(tmp_path, catalog, item(kind=kind)).expected == expected
+
+
+def test_hold_label_is_kept_apart_and_not_turned_into_should_hold(tmp_path, catalog):
+    found = read_lines(tmp_path, catalog, line([item(), item("i2", kind="hold", sentence_id="s2")]))
+    assert [a.label_id for a in found.answers] == ["i1"]
+    assert [(h.label_id, h.expected) for h in found.holds] == [("i2", "hold")]
+
+
+def test_excluded_blocks_are_read(tmp_path, catalog):
+    row = line(excluded=[{"block_id": "blk1", "rules": ["*"]}, {"block_id": "blk2", "rules": ["FMT-04"]}])
+    first, second = read_lines(tmp_path, catalog, row).excluded
+    assert (first.block_id, first.rules, first.covers("FMT-01")) == ("blk1", None, True)
+    assert (second.rules, second.covers("FMT-01"), second.covers("FMT-04")) == (
+        frozenset({"FMT-04"}), False, True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("over", "document", "provenance"),
+    [
+        ({"origin": "agent"}, {}, "agent"),
+        ({"origin": "injection", "injection": {"method": "llm"}}, {}, "injection:llm"),
+        ({"origin": "injection"}, {"injection": {"method": "code"}}, "injection:code"),
+        ({"origin": "injection"}, {}, "injection:unknown"),
+        ({"origin": None}, {}, "unknown"),
+    ],
+)
+def test_provenance_keeps_origin_and_injection_method(tmp_path, catalog, over, document, provenance):
+    labeled = {k: v for k, v in {**item(), **over}.items() if v is not None}
+    found = read_lines(tmp_path, catalog, line([labeled], **document))
+    assert found.answers[0].provenance == provenance
+
+
+def test_same_instance_twice_in_one_file_is_rejected(tmp_path, catalog):
+    with pytest.raises(InputError, match="두 번"):
+        read_lines(tmp_path, catalog, line(), line([]))
+
+
+def test_empty_answer_file_is_rejected(tmp_path, catalog):
+    with pytest.raises(InputError, match="한 건도"):
+        read_lines(tmp_path, catalog)
+
+
+@pytest.mark.parametrize("key", ["instance_id", "group_id", "variant", "snapshot", "checked_rules", "items"])
+def test_document_without_required_field_is_rejected_with_line(tmp_path, catalog, key):
+    row = line()
+    del row[key]
+    with pytest.raises(InputError, match=r"set\.jsonl:1.*" + key):
+        read_lines(tmp_path, catalog, row)
 
 
 @pytest.mark.parametrize(
     "broken",
     [
-        {"rules": ["FMT-99"]},
-        {"rules": "FMT-01"},
-        {"parsed_sha256": ""},
-        {"variant": None},
-        {"instance_id": ""},
+        {"snapshot": {"pdf_sha256": SHA}},
+        {"span_basis": "page.text"},
+        {"checked_rules": ["FMT-99"]},
+        {"checked_rules": "FMT-01"},
+        {"excluded": [{"block_id": "blk1"}]},
+        {"excluded": [{"block_id": "blk1", "rules": ["FMT-99"]}]},
+        {"excluded": [{"rules": ["*"]}]},
+        {"injection": "code"},
     ],
 )
-def test_broken_coverage_is_rejected(tmp_path, catalog, broken):
-    path = write_answer_set(tmp_path, "set", [answer("i1")], [{**coverage(["FMT-01"]), **broken}])
+def test_broken_document_is_rejected(tmp_path, catalog, broken):
     with pytest.raises(InputError):
-        read_answer_set(path, catalog)
+        read_lines(tmp_path, catalog, line(**broken))
 
 
-@pytest.mark.parametrize(
-    "key",
-    [
-        "label_id", "instance_id", "rule_id", "group_id", "variant", "parsed_sha256",
-        "doc_type", "anchor", "expected", "provenance", "answers_version",
-    ],
-)
-def test_answer_without_required_field_is_rejected_with_line(tmp_path, catalog, key):
-    row = answer("i1")
-    del row[key]
-    with pytest.raises(InputError, match=r"set\.jsonl:1.*" + key):
-        read_one_answer(tmp_path, catalog, row)
+@pytest.mark.parametrize("key", ["label_id", "rule_id", "kind"])
+def test_item_without_required_field_is_rejected_with_position(tmp_path, catalog, key):
+    labeled = item()
+    del labeled[key]
+    with pytest.raises(InputError, match=r"items\[1\].*" + key):
+        read_one_answer(tmp_path, catalog, labeled)
 
 
 @pytest.mark.parametrize(
     "broken",
     [
         {"rule_id": "FMT-99"},
-        {"expected": "hold"},
-        {"provenance": "machine"},
-        {"instance_id": 3},
+        {"kind": "should_hold"},
+        {"origin": ""},
         {"label_id": ""},
-        {"anchor": {}},
-        {"anchor": {"block_id": "blk1"}},
+        {"spans": [{"block_id": "blk1", "start": 3, "end": 3}]},
+        {"spans": "blk1"},
     ],
 )
-def test_answer_with_bad_value_is_rejected(tmp_path, catalog, broken):
+def test_item_with_bad_value_is_rejected(tmp_path, catalog, broken):
     with pytest.raises(InputError):
-        read_one_answer(tmp_path, catalog, {**answer("i1"), **broken})
+        read_one_answer(tmp_path, catalog, item(**broken))
+
+
+@pytest.mark.parametrize(
+    ("rule_id", "location", "expected"),
+    [
+        ("FMT-01", sentence(3), Anchor(unit_id="s3")),
+        ("STR-01", {"block_id": "blk1"}, Anchor(unit_id="blk1")),
+        ("STR-01", {"spans": [span(0, 3, "blk2"), span(5, 9, "blk2")]}, Anchor(unit_id="blk2")),
+        ("STR-07", {"section_id": "sec1"}, Anchor(unit_id="sec1")),
+        ("STR-03", {}, Anchor()),
+        ("STR-03", {"spans": [span(0, 3)]}, Anchor()),
+        ("FMT-04", {"spans": [{**span(0, 10), "quote": "합성"}]}, Anchor(spans=(Span("blk1", 0, 10),))),
+        (
+            "CON-01",
+            {"spans": [span(5, 9, "blk2"), span(0, 3)]},
+            Anchor(spans=(Span("blk1", 0, 3), Span("blk2", 5, 9))),
+        ),
+    ],
+)
+def test_item_location_follows_rule_scope(tmp_path, catalog, rule_id, location, expected):
+    labeled = {"label_id": "i1", "rule_id": rule_id, "kind": "violation", **location}
+    assert read_one_answer(tmp_path, catalog, labeled).anchor == expected
+
+
+@pytest.mark.parametrize(
+    ("rule_id", "location", "message"),
+    [
+        ("FMT-01", {"spans": [span(0, 3)]}, "sentence_id"),
+        ("STR-07", {"spans": [span(0, 3)]}, "section_id"),
+        ("STR-01", {"spans": [span(0, 3), span(0, 3, "blk2")]}, "블록"),
+        ("FMT-04", {"spans": [span(0, 3), span(5, 9)]}, "span_level"),
+        ("CON-01", {}, "multi_span"),
+    ],
+)
+def test_item_location_that_cannot_be_decided_stops(tmp_path, catalog, rule_id, location, message):
+    labeled = {"label_id": "i1", "rule_id": rule_id, "kind": "violation", **location}
+    with pytest.raises(InputError, match=message):
+        read_one_answer(tmp_path, catalog, labeled)
 
 
 @pytest.mark.parametrize(

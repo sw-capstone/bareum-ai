@@ -11,7 +11,7 @@ from .errors import InputError
 from .inputs import read_answer_set, read_predictions, read_run_log
 from .matching import MATCHING_POLICY_VERSION
 from .report import write_result
-from .scoring import score
+from .scoring import Labels, score
 from .split_guard import (
     categories,
     check_consistency,
@@ -45,12 +45,17 @@ def run(
     run_log = read_run_log(run_log_path)
     check_rows_split(run_log.rows, manifest, split)
     doc_types = categories(manifest)
-    check_consistency(selected, predictions.rows, run_log.rows, catalog, doc_types)
+    check_consistency(selected, predictions.rows, run_log.rows, catalog)
     scored_runs = completed_runs(selected, predictions.rows, run_log.rows)
 
     answers = [a for s in selected for a in s.answers]
-    coverage = [c for s in selected for c in s.coverage]
-    tables = aggregate(score(answers, coverage, predictions.rows, catalog, doc_types))
+    labels = Labels(
+        answers=answers,
+        holds=[h for s in selected for h in s.holds],
+        coverage=[c for s in selected for c in s.coverage],
+        excluded=[e for s in selected for e in s.excluded],
+    )
+    tables = aggregate(score(labels, predictions.rows, catalog, doc_types))
 
     sha, dirty = git
     meta = {
