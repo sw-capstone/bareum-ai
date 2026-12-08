@@ -1,0 +1,146 @@
+"""매칭 결과를 metrics.Case와 건수로 바꾼다."""
+
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+
+from bareum_ai.harness.metrics import COMPLIANT, HOLD, VIOLATION, Case
+
+from .catalog import Catalog, Rule
+from .errors import InputError
+from .inputs import Answer, Coverage, Prediction
+from .matching import Matching, match
+
+# 매칭된 예측의 outcome -> Case.predicted. not_executable은 Case를 만들지 않는다.
+_PREDICTED = {"violation": VIOLATION, "hold": HOLD, "discard": COMPLIANT}
+
+
+@dataclass(frozen=True)
+class Scored:
+    case: Case
+    rule: Rule
+    doc_type: str  # manifest category
+    provenance: str | None  # None: 정답 없는 예측에서 추가한 Case
+    hold_reason: str | None
+    from_answer: bool
+    group_id: str
+
+
+@dataclass
+class Score:
+    cases: list[Scored] = field(default_factory=list)
+    groups: set[str] = field(default_factory=set)  # 채점 대상 보고서 쌍(group_id)
+    not_executable: int = 0
+    not_executable_with_answer: int = 0
+    suppressed: int = 0
+    out_of_coverage: int = 0
+    discard: int = 0
+    exposed_unlisted_citation: int = 0
+    exposed_name_only_citation: int = 0
+
+
+def score(
+    answers: Sequence[Answer],
+    coverage: Sequence[Coverage],
+    predictions: Sequence[Prediction],
+    catalog: Catalog,
+    doc_types: Mapping[str, str],
+) -> Score:
+    """doc_types는 group_id -> manifest category. 정답의 doc_type이 같은지는 미리 확인돼 있어야 한다."""
+    result = Score(groups={item.doc[0] for item in (*answers, *coverage)})
+    _count_predictions(predictions, result)
+    _check_suppression_applied(predictions, catalog)
+    matching = match(answers, predictions, catalog)
+
+    for a, p in matching.pairs:
+        if p.outcome == "not_executable":
+            result.not_executable_with_answer += 1
+        else:
+            _add_answered(result, a, catalog, _PREDICTED[p.outcome], p.hold_reason)
+    hidden = _suppressed_by_correct_violations(matching, catalog)
+    for a in matching.unmatched_answers:
+        if a.rule_id in hidden.get(_place(a, catalog), ()):
+            result.suppressed += 1
+        else:
+            _add_answered(result, a, catalog, COMPLIANT, None)
+
+    covered = defaultdict(set)
+    for c in coverage:
+        covered[c.instance_id].update(c.rules)
+    for p in matching.unmatched_predictions:
+        if p.outcome not in ("violation", "hold"):
+            continue  # discard, not_executable은 건수에만 포함한다
+        if p.rule_id not in covered.get(p.instance_id, ()):
+            result.out_of_coverage += 1
+            continue
+        result.cases.append(
+            Scored(
+                Case(COMPLIANT, _PREDICTED[p.outcome]),
+                catalog.rules[p.rule_id],
+                doc_types[p.doc[0]],
+                None,
+                p.hold_reason,
+                from_answer=False,
+                group_id=p.doc[0],
+            )
+        )
+    return result
+
+
+def _add_answered(
+    result: Score, answer: Answer, catalog: Catalog, predicted: str, hold_reason: str | None
+) -> None:
+    result.cases.append(
+        Scored(
+            Case(answer.expected, predicted),
+            catalog.rules[answer.rule_id],
+            answer.doc_type,
+            answer.provenance,
+            hold_reason,
+            from_answer=True,
+            group_id=answer.doc[0],
+        )
+    )
+
+
+def _count_predictions(predictions: Sequence[Prediction], result: Score) -> None:
+    """정답·라벨링 범위와 무관한 건수."""
+    for p in predictions:
+        result.discard += p.outcome == "discard"
+        result.not_executable += p.outcome == "not_executable"
+        if p.outcome != "violation":
+            continue  # 노출된 판정만 조문 인용을 센다
+        result.exposed_unlisted_citation += any(
+            i is not None and i not in p.candidates for i in p.article_ids
+        )
+        result.exposed_name_only_citation += None in p.article_ids
+
+
+def _place(item: Answer | Prediction, catalog: Catalog) -> tuple:
+    return item.instance_id, catalog.rules[item.rule_id].scope, item.anchor
+
+
+def _check_suppression_applied(predictions: Sequence[Prediction], catalog: Catalog) -> None:
+    """억제(suppresses)는 검사기 몫이다(rules.yaml R10). 보고한 위반이 같은 앵커에서 억제하는
+    규칙의 예측이 남아 있으면 입력 오류다. 정답과 맞는지는 보지 않는다.
+    """
+    suppressed = defaultdict(set)
+    for p in predictions:
+        if p.outcome == "violation":
+            suppressed[_place(p, catalog)].update(catalog.rules[p.rule_id].suppresses)
+    for p in predictions:
+        if p.rule_id in suppressed.get(_place(p, catalog), ()):
+            raise InputError(f"{p.source}: suppresses로 억제됐어야 할 {p.rule_id} 예측이 남아 있습니다")
+
+
+def _suppressed_by_correct_violations(matching: Matching, catalog: Catalog) -> dict:
+    """위치 -> 놓침으로 세지 않을 rule_id. 위반 정답과 맞은 위반 예측의 억제만 인정한다.
+
+    억제하는 쪽이 오탐이면(또는 라벨이 없어 확인할 수 없으면) 억제된 규칙의 정답은 그대로 채점한다.
+    그렇지 않으면 잘못된 지적이 진짜 위반의 놓침을 가린다.
+    """
+    hidden = defaultdict(set)
+    for a, p in matching.pairs:
+        if a.expected == VIOLATION and p.outcome == "violation":
+            hidden[_place(p, catalog)].update(catalog.rules[p.rule_id].suppresses)
+    return hidden
