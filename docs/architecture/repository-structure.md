@@ -10,12 +10,14 @@ bareum-ai/
 │   ├── guide/               # AI 작업 안내
 │   └── specs/               # 검사 명세 안내와 RMA 카탈로그
 ├── datasets/splits/         # 원본 보고서 분할 manifest·PDF 해시
+├── eval/                    # 정답셋 측정 실행 명령 (run.py)
 ├── scripts/                 # 로컬 테스트 명령
 ├── src/bareum_ai/           # AI 실행 코드
 │   ├── dataset/             # 데이터셋 구축 도구
 │   │   ├── parsing/         # 데이터셋 구축용 PDF 파서
 │   │   └── rma/             # RMA 일괄 실행·파일럿·라벨링 화면·재실행 비교
-│   ├── harness/             # 평가 분할 manifest 무결성 검사
+│   ├── harness/             # 분할 무결성 검사, judge() 검증 관문, 평가 지표
+│   │   └── evaluation/      # 정답셋 측정(입력 검사·분할 보호·매칭·채점·결과 파일)
 │   ├── rma/                 # RMA Move–Step 라벨링(대상 선정·요청·검증·조립·프롬프트)
 │   ├── sections/            # 섹션 태그 부여
 │   └── specs/               # 검사 규칙·섹션 태그·Move 라벨 명세(yaml)
