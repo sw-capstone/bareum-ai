@@ -163,6 +163,12 @@ def test_label_id_is_unique_across_files(make_set, catalog):
         check_consistency(sets, (), (), catalog)
 
 
+def test_hold_label_shares_the_label_id_check(make_set, catalog):
+    found = make_set("dev", [answer("i1"), answer("i1", "FMT-02", expected="hold")])
+    with pytest.raises(InputError, match="label_id"):
+        check_consistency([found], (), (), catalog)
+
+
 def test_injected_copy_is_its_own_document(make_set, rows, catalog):
     # 원본과 주입 사본은 group_id·variant가 같고 instance_id와 파싱 해시가 다르다.
     copy = {"instance_id": "inj:1", "parsed_sha256": OTHER_SHA}
@@ -243,6 +249,12 @@ def test_two_predictions_on_one_exact_anchor_stop(make_set, rows, catalog, secon
     found = make_set("dev", [answer("i1")])
     with pytest.raises(InputError, match="같은 위치"):
         check_consistency([found], rows([prediction(), prediction(outcome=second)]), (), catalog)
+
+
+def test_answer_and_hold_label_on_one_exact_anchor_stop(make_set, catalog):
+    found = make_set("dev", [answer("i1"), answer("h1", expected="hold")])
+    with pytest.raises(InputError, match="같은 위치"):
+        check_consistency([found], (), (), catalog)
 
 
 def test_span_scopes_may_repeat_an_anchor(make_set, rows, catalog):

@@ -326,6 +326,17 @@ def test_span_set_touching_an_excluded_block_is_taken_out(run_excluded):
     assert (cases(result), result.excluded_answers) == ([], 1)
 
 
+def test_excluded_block_takes_out_block_scope_labels(run_excluded):
+    result = run_excluded(
+        [answer("i1", "STR-01", {"block_id": "blk9"}), answer("i2", "STR-01", {"block_id": "blk1"})],
+        [prediction("STR-01", {"block_id": "blk9"})],
+        [{"block_id": "blk9", "rules": ["*"]}],
+        covered=("STR-01",),
+    )
+    assert cases(result) == [Case(VIOLATION, COMPLIANT)]
+    assert (result.excluded_answers, result.excluded_predictions) == (1, 1)
+
+
 def test_document_scope_is_not_inside_an_excluded_block(run_excluded):
     result = run_excluded([answer("i1", "STR-03", {})], [], [{"block_id": "blk9", "rules": ["*"]}])
     assert cases(result) == [Case(VIOLATION, COMPLIANT)]
