@@ -242,12 +242,12 @@ def test_exposed_judgments_citing_unlisted_articles_are_counted_once_each(run):
 
 def test_case_keeps_answer_attributes_and_prediction_hold_reason(run):
     result = run(
-        [answer("i1", provenance="human")],
+        [answer("i1", provenance="reviewer")],
         [prediction(outcome="hold", hold_reason="limit")],
     )
     [scored] = result.cases
     assert (scored.rule.rule_id, scored.doc_type, scored.provenance, scored.hold_reason) == (
-        "FMT-01", "결과보고서", "human", "limit",
+        "FMT-01", "결과보고서", "natural", "limit",
     )
 
 
@@ -342,9 +342,20 @@ def test_document_scope_is_not_inside_an_excluded_block(run_excluded):
     assert cases(result) == [Case(VIOLATION, COMPLIANT)]
 
 
-@pytest.mark.parametrize(
-    ("rule_id", "anchor"), [("FMT-01", sentence(1)), ("STR-07", {"section_id": "sec1"})]
-)
-def test_excluded_block_with_sentence_or_section_position_stops(run_excluded, rule_id, anchor):
-    with pytest.raises(InputError, match="excluded"):
-        run_excluded([], [prediction(rule_id, anchor)], [{"block_id": "blk9", "rules": ["*"]}])
+def test_excluded_block_takes_out_sentence_positions(run_excluded):
+    result = run_excluded(
+        [answer("i1", "FMT-01", sentence(1, "blk9"))],
+        [prediction("FMT-01", sentence(1, "blk9")), prediction("FMT-01", sentence(2))],
+        [{"block_id": "blk9", "rules": ["*"]}],
+        covered=("FMT-01",),
+    )
+    assert cases(result) == [Case(COMPLIANT, VIOLATION)]
+    assert (result.excluded_answers, result.excluded_predictions) == (1, 1)
+
+
+def test_section_position_is_not_inside_an_excluded_block(run_excluded):
+    section = {"section_id": "sec1"}
+    result = run_excluded(
+        [answer("i1", "STR-07", section)], [], [{"block_id": "blk9", "rules": ["*"]}], covered=("STR-07",)
+    )
+    assert cases(result) == [Case(VIOLATION, COMPLIANT)]

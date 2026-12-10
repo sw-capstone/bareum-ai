@@ -39,8 +39,9 @@ def manifest() -> dict:
     }
 
 
-def sentence(n: int) -> dict:
-    return {"sentence_id": f"s{n}"}
+def sentence(n: int, block_id: str = "blk1") -> dict:
+    """문장 n의 합성 위치. 문장마다 겹치지 않는 구간 하나다."""
+    return {"spans": [{"block_id": block_id, "start": n * 100, "end": n * 100 + 50}]}
 
 
 def span(start: int, end: int, block_id: str = "blk1") -> dict:
@@ -73,7 +74,7 @@ def answer(label_id: str, rule_id: str = "FMT-01", anchor: dict | None = None, *
         **_document(over),
         "anchor": sentence(1) if anchor is None else anchor,
         "expected": "violation",
-        "provenance": "synthetic",
+        "provenance": "auto",
         **over,
     }
 

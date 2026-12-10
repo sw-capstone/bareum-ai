@@ -12,7 +12,7 @@ from .inputs import Answer, Prediction, Span
 
 # 매칭, Case 변환, 억제 처리(설계 3절)가 바뀌어 같은 입력의 숫자가 달라질 수 있으면 올린다.
 # 결과의 meta에 남기며, 버전이 같은 결과끼리만 비교한다.
-MATCHING_POLICY_VERSION = "2"  # 2: 팀 데이터셋 형식(boundary_normal, hold 라벨, excluded)
+MATCHING_POLICY_VERSION = "3"  # 2: 팀 데이터셋 형식, 3: 문장 규칙 구간 겹침 매칭
 
 
 @dataclass(frozen=True)
@@ -53,7 +53,7 @@ def _assign(rule_id: str, answers: list, predictions: list, catalog: Catalog) ->
         by_anchor = {p.anchor: j for j, p in enumerate(predictions)}
         return [(i, by_anchor[a.anchor]) for i, a in enumerate(answers) if a.anchor in by_anchor]
     policy = catalog.scope_policy[catalog.rules[rule_id].scope]
-    return _greedy_by_iou(answers, predictions, Fraction(str(policy["min_iou"])))
+    return _greedy_by_iou(answers, predictions, Fraction(str(policy.get("min_iou", 0))))
 
 
 def _iou(a: tuple[Span, ...], b: tuple[Span, ...]) -> Fraction:
@@ -90,7 +90,7 @@ def _greedy_by_iou(answers: list, predictions: list, min_iou: Fraction) -> list:
     for i, a in enumerate(answers):
         for j, p in enumerate(predictions):
             iou = _iou(a.anchor.spans, p.anchor.spans)
-            if iou >= min_iou:
+            if iou > 0 and iou >= min_iou:
                 candidates.append((iou, i, j))
     candidates.sort(key=lambda c: -c[0])
 

@@ -48,7 +48,7 @@ def files(tmp_path):
         [
             answer("fmt-1", anchor=sentence(1)),  # 맞게 지적 -> TP
             answer("fmt-2", anchor=sentence(2)),  # 예측 없음 -> FN
-            answer("fmt-3", anchor=sentence(3), expected="compliant", provenance="human"),  # FP
+            answer("fmt-3", anchor=sentence(3), expected="compliant", provenance="injection"),  # FP
             answer("span-1", "FMT-04", span(0, 10)),  # IoU 0.8 -> TP
         ],
         [coverage(["FMT-01", "FMT-04"]), coverage(["FMT-01"], CLEAN_GROUP)],
@@ -114,8 +114,8 @@ def test_fixed_inputs_give_hand_computed_numbers(files):
     assert result["by_doc_type"]["결과보고서"] == result["overall"]
     assert result["by_doc_type"]["계획보고서"]["precision"] is None
     assert result["by_provenance"] == {
-        "human": {"recall": None},
-        "synthetic": {"recall": ratio(2, 3)},
+        "injection:unknown": {"recall": None},
+        "natural": {"recall": ratio(2, 3)},
     }
     assert "pending" not in result
 

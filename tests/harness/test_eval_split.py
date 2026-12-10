@@ -238,26 +238,31 @@ def test_categories_come_from_manifest_as_nfc():
     assert categories(found)[DEV_GROUP] == "결과보고서"
 
 
+SECTION = {"section_id": "sec1"}
+
+
 def test_two_answers_on_one_exact_anchor_stop(make_set, catalog):
-    found = make_set("dev", [answer("i1"), answer("i2", expected="compliant")])
+    found = make_set("dev", [answer("i1", "STR-07", SECTION), answer("i2", "STR-07", SECTION, expected="compliant")])
     with pytest.raises(InputError, match="같은 위치"):
         check_consistency([found], (), (), catalog)
 
 
 @pytest.mark.parametrize("second", ["violation", "hold", "discard", "not_executable"])
 def test_two_predictions_on_one_exact_anchor_stop(make_set, rows, catalog, second):
-    found = make_set("dev", [answer("i1")])
+    found = make_set("dev", [answer("i1", "STR-07", SECTION)])
+    twice = rows([prediction("STR-07", SECTION), prediction("STR-07", SECTION, outcome=second)])
     with pytest.raises(InputError, match="같은 위치"):
-        check_consistency([found], rows([prediction(), prediction(outcome=second)]), (), catalog)
+        check_consistency([found], twice, (), catalog)
 
 
 def test_answer_and_hold_label_on_one_exact_anchor_stop(make_set, catalog):
-    found = make_set("dev", [answer("i1"), answer("h1", expected="hold")])
+    found = make_set("dev", [answer("i1", "STR-07", SECTION), answer("h1", "STR-07", SECTION, expected="hold")])
     with pytest.raises(InputError, match="같은 위치"):
         check_consistency([found], (), (), catalog)
 
 
-def test_span_scopes_may_repeat_an_anchor(make_set, rows, catalog):
-    found = make_set("dev", [answer("i1", "FMT-04", span(0, 5))])
-    twice = rows([prediction("FMT-04", span(0, 5)), prediction("FMT-04", span(0, 5))])
+@pytest.mark.parametrize(("rule_id", "anchor"), [("FMT-04", span(0, 5)), ("FMT-01", sentence(1))])
+def test_span_scopes_may_repeat_an_anchor(make_set, rows, catalog, rule_id, anchor):
+    found = make_set("dev", [answer("i1", rule_id, anchor)])
+    twice = rows([prediction(rule_id, anchor), prediction(rule_id, anchor)])
     check_consistency([found], twice, (), catalog)

@@ -3,10 +3,9 @@
 정답 파일은 팀 데이터셋 형식이다. 한 줄이 입력 문서 하나이고 라벨은 items[]에 있다.
 파일의 필드 이름은 이 모듈만 알고, 다른 모듈은 여기서 만드는 객체만 쓴다. 정의에 없는 필드는 무시한다.
 
-데이터셋 형식에서 아직 정하지 않은 것은 추측하지 않고 측정을 멈춘다.
-- 문장 규칙 라벨에 sentence_id가 없는 경우, 섹션 규칙 라벨에 section_id가 없는 경우
-- excluded 블록이 문장·섹션 위치에 걸리는지(scoring에서 확인)
-출처는 라벨 origin과 injection.method를 그대로 쓴다.
+위치는 규칙 범위를 따른다. 문장·구간 규칙은 spans, 블록은 block_id(없으면 한 블록 안의 spans),
+섹션은 section_id, 문서 범위는 위치 없음이다.
+출처는 라벨 origin으로 나눈다. 원문 위반 경로는 natural, 주입은 injection:{method}, 값이 없으면 unknown이다.
 
 instance_id는 입력 문서 하나(원본 또는 주입 사본)를 가리킨다. 원본과 주입 사본은 group_id와
 variant가 같으므로 매칭은 instance_id로 하고, group_id·variant는 분할 판정과 묶음 평균에 쓴다.
@@ -27,6 +26,9 @@ from .errors import InputError
 KINDS = {"violation": "violation", "boundary_normal": "compliant", "hold": "hold"}
 SPAN_BASIS = "block.text"
 UNKNOWN_PROVENANCE = "unknown"
+# 라벨을 만든 경로만 다르고 모두 원문 위반이다
+NATURAL_ORIGINS = ("auto", "agent", "structure", "v8", "reviewer")
+NATURAL_PROVENANCE = "natural"
 RUN_STATUSES = ("completed", "failed")
 OUTCOMES = ("violation", "hold", "discard", "not_executable")
 # 하네스 재설계의 hold_reason 목록
@@ -39,7 +41,7 @@ HOLD_REASONS = (
     "limit",
 )
 
-_UNIT_KEYS = {"sentence": "sentence_id", "block": "block_id", "section": "section_id"}
+_UNIT_KEYS = {"block": "block_id", "section": "section_id"}
 
 DocKey = tuple[str, str]  # (NFC group_id, variant)
 
@@ -53,7 +55,7 @@ class Span:
 
 @dataclass(frozen=True)
 class Anchor:
-    """문장·블록·섹션은 unit_id, 구간은 spans를 쓴다. 문서 범위는 둘 다 비어 있다."""
+    """블록·섹션은 unit_id, 문장·구간은 spans를 쓴다. 문서 범위는 둘 다 비어 있다."""
 
     unit_id: str | None = None
     spans: tuple[Span, ...] = ()
@@ -232,14 +234,16 @@ def _injection_method(row: dict, where: str) -> str | None:
 
 
 def _provenance(item: dict, document_method: str | None, where: str) -> str:
-    """라벨 origin을 그대로 쓰고, 주입 라벨은 방식을 붙인다. 없는 값을 다른 출처로 채우지 않는다."""
+    """라벨 origin으로 나눈다. 없는 값을 다른 출처로 채우지 않고, 모르는 값은 멈춘다."""
     origin = item.get("origin")
     if origin is None:
         return UNKNOWN_PROVENANCE
     if not isinstance(origin, str) or not origin:
         raise InputError(f"{where}: origin은 빈 값이 아닌 문자열이어야 합니다")
+    if origin in NATURAL_ORIGINS:
+        return NATURAL_PROVENANCE
     if origin != "injection":
-        return origin
+        raise InputError(f"{where}: 알 수 없는 origin입니다: {origin!r}")
     method = _injection_method(item, where) or document_method
     return f"injection:{method}" if method else f"injection:{UNKNOWN_PROVENANCE}"
 
@@ -250,14 +254,10 @@ def _item_anchor(item: dict, rule_id: str, catalog: Catalog, where: str) -> Anch
     spans = _item_spans(item, where)
     if scope == "document":
         return Anchor()
-    if scope in ("sentence", "section"):
-        key = _UNIT_KEYS[scope]
-        value = item.get(key)
+    if scope == "section":
+        value = item.get("section_id")
         if not isinstance(value, str) or not value:
-            raise InputError(
-                f"{where}: {scope} 범위 규칙 {rule_id}의 라벨에 {key}가 없습니다 "
-                "(spans로 맞추는 방법은 아직 정하지 않았습니다)"
-            )
+            raise InputError(f"{where}: section 범위 규칙 {rule_id}의 라벨에 section_id가 없습니다")
         return Anchor(unit_id=value)
     if scope == "block":
         value = item.get("block_id")
@@ -268,7 +268,7 @@ def _item_anchor(item: dict, rule_id: str, catalog: Catalog, where: str) -> Anch
         return Anchor(unit_id=value)
     if scope == "span_level" and len(spans) == 1:
         return Anchor(spans=spans)
-    if scope == "multi_span" and spans:
+    if scope in ("sentence", "multi_span") and spans:
         return Anchor(spans=tuple(sorted(spans)))
     raise InputError(f"{where}: spans가 {scope} 범위 형식이 아닙니다")
 
@@ -393,7 +393,7 @@ def _anchor(row: dict, rule_id: str, catalog: Catalog, where: str) -> Anchor:
             return Anchor(unit_id=raw[key])
     if scope == "span_level" and (span := _span(raw)):
         return Anchor(spans=(span,))
-    if scope == "multi_span" and set(raw) == {"spans"} and isinstance(raw["spans"], list):
+    if scope in ("sentence", "multi_span") and set(raw) == {"spans"} and isinstance(raw["spans"], list):
         spans = [_span(item) for item in raw["spans"]]
         if spans and all(spans):
             return Anchor(spans=tuple(sorted(spans)))

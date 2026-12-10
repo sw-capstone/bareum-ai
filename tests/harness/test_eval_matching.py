@@ -50,7 +50,6 @@ def predicted_span(start, end, outcome="violation", **over):
 @pytest.mark.parametrize(
     ("rule_id", "anchor", "other"),
     [
-        ("FMT-01", {"sentence_id": "s1"}, {"sentence_id": "s2"}),
         ("STR-01", {"block_id": "b1"}, {"block_id": "b2"}),
         ("STR-07", {"section_id": "c1"}, {"section_id": "c2"}),
     ],
@@ -62,6 +61,20 @@ def test_unit_scopes_match_only_the_same_id(run, rule_id, anchor, other):
     )
     assert pairs(result) == [("i1", "2")]
     assert leftovers(result) == ([], ["1"])
+
+
+def test_sentence_scope_matches_any_overlap_in_the_same_block(run):
+    # 라벨은 위반 표현만, 예측은 문장 전체를 잡는다. IoU가 0.5보다 작아도 겹치면 맞는다.
+    result = run(
+        [answer("i1", "FMT-01", {"spans": [span(10, 15)]})],
+        [
+            prediction("FMT-01", {"spans": [span(10, 15, "blk2")]}),
+            prediction("FMT-01", {"spans": [span(15, 60)]}),
+            prediction("FMT-01", {"spans": [span(0, 50)]}),
+        ],
+    )
+    assert pairs(result) == [("i1", "3")]
+    assert leftovers(result) == ([], ["1", "2"])
 
 
 def test_document_scope_matches_by_rule_and_document(run):

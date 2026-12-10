@@ -77,9 +77,9 @@ def test_document_line_is_read(tmp_path, catalog):
     found = read_lines(tmp_path, catalog, line())
     [a] = found.answers
     assert (a.label_id, a.instance_id, a.rule_id, a.expected, a.provenance) == (
-        "i1", instance_of(), "FMT-01", "violation", "agent",
+        "i1", instance_of(), "FMT-01", "violation", "natural",
     )
-    assert (a.doc, a.parsed_sha256, a.anchor) == ((DEV_GROUP, "A"), SHA, Anchor(unit_id="s1"))
+    assert (a.doc, a.parsed_sha256, a.anchor) == ((DEV_GROUP, "A"), SHA, Anchor(spans=(Span("blk1", 100, 150),)))
     [c] = found.coverage
     assert (c.instance_id, c.rules, c.parsed_sha256) == (instance_of(), frozenset({"FMT-01"}), SHA)
     assert (found.holds, found.excluded) == ((), ())
@@ -103,7 +103,7 @@ def test_kind_becomes_the_expected_label(tmp_path, catalog, kind, expected):
 
 
 def test_hold_label_is_kept_apart_and_not_turned_into_should_hold(tmp_path, catalog):
-    found = read_lines(tmp_path, catalog, line([item(), item("i2", kind="hold", sentence_id="s2")]))
+    found = read_lines(tmp_path, catalog, line([item(), item("i2", kind="hold", **sentence(2))]))
     assert [a.label_id for a in found.answers] == ["i1"]
     assert [(h.label_id, h.expected) for h in found.holds] == [("i2", "hold")]
 
@@ -120,17 +120,22 @@ def test_excluded_blocks_are_read(tmp_path, catalog):
 @pytest.mark.parametrize(
     ("over", "document", "provenance"),
     [
-        ({"origin": "agent"}, {}, "agent"),
+        *[({"origin": origin}, {}, "natural") for origin in ("auto", "agent", "structure", "v8", "reviewer")],
         ({"origin": "injection", "injection": {"method": "llm"}}, {}, "injection:llm"),
         ({"origin": "injection"}, {"injection": {"method": "code"}}, "injection:code"),
         ({"origin": "injection"}, {}, "injection:unknown"),
         ({"origin": None}, {}, "unknown"),
     ],
 )
-def test_provenance_keeps_origin_and_injection_method(tmp_path, catalog, over, document, provenance):
+def test_provenance_groups_label_origin(tmp_path, catalog, over, document, provenance):
     labeled = {k: v for k, v in {**item(), **over}.items() if v is not None}
     found = read_lines(tmp_path, catalog, line([labeled], **document))
     assert found.answers[0].provenance == provenance
+
+
+def test_unknown_origin_stops(tmp_path, catalog):
+    with pytest.raises(InputError, match="origin"):
+        read_one_answer(tmp_path, catalog, item(origin="human"))
 
 
 def test_same_instance_twice_in_one_file_is_rejected(tmp_path, catalog):
@@ -196,7 +201,7 @@ def test_item_with_bad_value_is_rejected(tmp_path, catalog, broken):
 @pytest.mark.parametrize(
     ("rule_id", "location", "expected"),
     [
-        ("FMT-01", sentence(3), Anchor(unit_id="s3")),
+        ("FMT-01", sentence(3), Anchor(spans=(Span("blk1", 300, 350),))),
         ("STR-01", {"block_id": "blk1"}, Anchor(unit_id="blk1")),
         ("STR-01", {"spans": [span(0, 3, "blk2"), span(5, 9, "blk2")]}, Anchor(unit_id="blk2")),
         ("STR-07", {"section_id": "sec1"}, Anchor(unit_id="sec1")),
@@ -218,7 +223,7 @@ def test_item_location_follows_rule_scope(tmp_path, catalog, rule_id, location, 
 @pytest.mark.parametrize(
     ("rule_id", "location", "message"),
     [
-        ("FMT-01", {"spans": [span(0, 3)]}, "sentence_id"),
+        ("FMT-01", {"sentence_id": "s1"}, "sentence"),
         ("STR-07", {"spans": [span(0, 3)]}, "section_id"),
         ("STR-01", {"spans": [span(0, 3), span(0, 3, "blk2")]}, "블록"),
         ("FMT-04", {"spans": [span(0, 3), span(5, 9)]}, "span_level"),
@@ -234,7 +239,7 @@ def test_item_location_that_cannot_be_decided_stops(tmp_path, catalog, rule_id, 
 @pytest.mark.parametrize(
     ("rule_id", "raw", "expected"),
     [
-        ("FMT-01", sentence(3), Anchor(unit_id="s3")),
+        ("FMT-01", sentence(3), Anchor(spans=(Span("blk1", 300, 350),))),
         ("STR-01", {"block_id": "blk1"}, Anchor(unit_id="blk1")),
         ("STR-07", {"section_id": "sec1"}, Anchor(unit_id="sec1")),
         ("STR-03", {}, Anchor()),
@@ -255,8 +260,8 @@ def test_anchor_follows_rule_scope(tmp_path, catalog, rule_id, raw, expected):
     ("rule_id", "raw"),
     [
         ("STR-03", {"section_id": "sec1"}),
-        ("FMT-01", {"sentence_id": ""}),
-        ("FMT-01", {"sentence_id": "s1", "block_id": "blk1"}),
+        ("FMT-01", {"sentence_id": "s1"}),
+        ("FMT-01", {"spans": []}),
         ("FMT-04", span(3, 3)),
         ("FMT-04", span(-1, 3)),
         ("FMT-04", {"block_id": "blk1", "start": "0", "end": 3}),

@@ -7,8 +7,9 @@ from bareum_ai import specs
 from .errors import InputError
 
 # scope_policy.match: 위치가 같아야 하는 방식과 구간이 겹치는 정도로 맞추는 방식
-EXACT_MATCHES = ("sentence_id", "block_id", "section_id", "rule_id")
-OVERLAP_MATCHES = ("char_offset_overlap", "span_set_overlap")
+EXACT_MATCHES = ("block_id", "section_id", "rule_id")
+# span_overlap은 min_iou 없이 겹치기만 하면 맞춘다
+OVERLAP_MATCHES = ("char_offset_overlap", "span_set_overlap", "span_overlap")
 
 
 @dataclass(frozen=True)

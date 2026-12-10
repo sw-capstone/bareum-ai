@@ -174,10 +174,7 @@ def _suppressed_by_correct_violations(matching: Matching, catalog: Catalog) -> d
 
 
 def _excluded(exclusions: Sequence[Exclusion], items: Sequence, catalog: Catalog) -> list:
-    """excluded 블록에 걸리는 라벨·예측. 문서 범위 규칙은 블록에 속하지 않아 빼지 않는다.
-
-    문장·섹션 위치는 블록과의 관계를 알 수 없으므로, 그 규칙이 제외 대상인 문서에 있으면 멈춘다.
-    """
+    """excluded 블록에 걸리는 라벨·예측. 블록 위치가 없는 섹션·문서 범위는 빼지 않는다."""
     by_instance = defaultdict(list)
     for e in exclusions:
         by_instance[e.instance_id].append(e)
@@ -187,12 +184,8 @@ def _excluded(exclusions: Sequence[Exclusion], items: Sequence, catalog: Catalog
         if not rules:
             continue
         scope = catalog.rules[item.rule_id].scope
-        if scope == "document":
+        if scope in ("section", "document"):
             continue
-        if scope in ("sentence", "section"):
-            raise InputError(
-                f"{item.source}: {scope} 위치가 excluded 블록({rules[0].source})에 걸리는지 알 수 없습니다"
-            )
         blocks = {item.anchor.unit_id} if scope == "block" else {s.block_id for s in item.anchor.spans}
         if blocks & {e.block_id for e in rules}:
             found.append(item)
