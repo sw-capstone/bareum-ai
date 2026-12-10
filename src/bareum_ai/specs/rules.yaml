@@ -191,7 +191,7 @@ severity_policy:
 # 평가 정합 기준 — scope별로 1회 정의하고 유형별로 반복하지 않는다
 # -----------------------------------------------------------------------------
 scope_policy:
-  sentence:   { match: sentence_id }
+  sentence:   { match: span_overlap }   # 같은 블록 안 구간이 한 글자라도 겹치면 맞춘다
   block:      { match: block_id }
   section:    { match: section_id }
   document:   { match: rule_id }
