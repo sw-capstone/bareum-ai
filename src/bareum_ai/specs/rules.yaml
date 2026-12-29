@@ -6,8 +6,8 @@
 # =============================================================================
 
 meta:
-  version: "1.5"
-  revision_note: "2026-10-05 R7을 RMA Move–Step 카탈로그 5.3에 맞춤: UNDETERMINED·Step 미확정은 그 정보에 의존하는 검사만 제한하고, INPUT_BROKEN 구간은 원문을 읽는 검사도 not_executable. EXP-02는 SPEC 구절만 제외. STR-03·STR-04는 sections.yaml v1.2의 outlines[outline_id]로 조회하고 outline_id가 null이면 not_executable. moves.yaml v1.0·sections.yaml v1.2 참조로 갱신. 다른 규칙은 유지. (1.4: FMT-04는 본문·개조식 금액에만 적용하고 원문 표 내부 금액은 제외)"
+  version: "1.6"
+  revision_note: "2026-12-29 scope_policy.sentence의 매칭 기준을 sentence_id에서 span_overlap(같은 블록 안 구간이 한 글자라도 겹치면 일치)으로 변경: 정답셋이 문장 규칙의 위치를 문장 ID가 아니라 글자 구간으로 적기 때문. 규칙 30개의 판정 기준은 유지. (1.5: 2026-10-05 R7을 RMA Move–Step 카탈로그 5.3에 맞춤: UNDETERMINED·Step 미확정은 그 정보에 의존하는 검사만 제한하고, INPUT_BROKEN 구간은 원문을 읽는 검사도 not_executable. EXP-02는 SPEC 구절만 제외. STR-03·STR-04는 sections.yaml v1.2의 outlines[outline_id]로 조회하고 outline_id가 null이면 not_executable. moves.yaml v1.0·sections.yaml v1.2 참조로 갱신. 다른 규칙은 유지. 1.4: FMT-04는 본문·개조식 금액에만 적용하고 원문 표 내부 금액은 제외)"
   status: draft   # 확정은 파일럿 정답셋으로 임계값을 역산한 뒤에 선언한다
   authority:
     manual: "보고서 작성 종합 매뉴얼 (㈜커뮤니케이션컨설팅앤클리닉)"
