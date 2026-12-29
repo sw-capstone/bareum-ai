@@ -9,7 +9,7 @@ from bareum_ai.harness.metrics import COMPLIANT, HOLD, VIOLATION, Case
 from .catalog import Catalog, Rule
 from .errors import InputError
 from .inputs import Answer, Coverage, Exclusion, Prediction
-from .matching import Matching, match
+from .matching import Matching, match, same_place
 
 # 매칭된 예측의 outcome -> Case.predicted. not_executable은 Case를 만들지 않는다.
 _PREDICTED = {"violation": VIOLATION, "hold": HOLD, "discard": COMPLIANT}
@@ -74,16 +74,17 @@ def score(
             result.not_executable_with_answer += 1
         else:
             _add_answered(result, a, catalog, doc_types, _PREDICTED[p.outcome], p.hold_reason)
-    hidden = _suppressed_by_correct_violations(matching, catalog)
+    suppressors = _correct_violations(matching)
     for a in matching.unmatched_answers:
-        if a.rule_id in hidden.get(_place(a, catalog), ()):
+        if any(_suppresses(p, a, catalog) for p in suppressors.get(a.instance_id, ())):
             result.suppressed += 1
         else:
             _add_answered(result, a, catalog, doc_types, COMPLIANT, None)
 
-    # 정답과 맞지 않은 위반·보류 예측 중 hold 라벨과 맞는 것은 채점하지 않는다
+    # 정답과 맞지 않은 위반·보류 예측 중 hold 라벨과 맞는 것은 채점하지 않는다.
+    # hold 라벨은 개수를 세지 않으므로 1:1로 맞추지 않고 겹치는 예측을 모두 뺀다.
     leftover = [p for p in matching.unmatched_predictions if p.outcome in ("violation", "hold")]
-    held = {id(p) for _, p in match(holds, leftover, catalog).pairs}
+    held = _held(holds, leftover, catalog)
     result.hold_label = len(held)
 
     covered = defaultdict(set)
@@ -143,34 +144,56 @@ def _count_predictions(predictions: Sequence[Prediction], result: Score) -> None
         result.exposed_name_only_citation += None in p.article_ids
 
 
-def _place(item: Answer | Prediction, catalog: Catalog) -> tuple:
-    return item.instance_id, catalog.rules[item.rule_id].scope, item.anchor
+def _held(holds: Sequence[Answer], predictions: Sequence[Prediction], catalog: Catalog) -> set:
+    """hold 라벨 중 하나라도 매칭 기준을 만족하는 예측의 id."""
+    by_rule = defaultdict(list)
+    for h in holds:
+        by_rule[h.instance_id, h.rule_id].append(h)
+    return {
+        id(p)
+        for p in predictions
+        if any(
+            same_place(p.rule_id, h.anchor, p.anchor, catalog)
+            for h in by_rule.get((p.instance_id, p.rule_id), ())
+        )
+    }
+
+
+def _suppresses(source: Prediction, target: Answer | Prediction, catalog: Catalog) -> bool:
+    """source가 보고한 위반이 target을 억제하는지. 위치는 매칭과 같은 기준으로 본다."""
+    rule = catalog.rules[source.rule_id]
+    return (
+        target.rule_id in rule.suppresses
+        and source.instance_id == target.instance_id
+        and rule.scope == catalog.rules[target.rule_id].scope
+        and same_place(target.rule_id, source.anchor, target.anchor, catalog)
+    )
 
 
 def _check_suppression_applied(predictions: Sequence[Prediction], catalog: Catalog) -> None:
-    """억제(suppresses)는 검사기 몫이다(rules.yaml R10). 보고한 위반이 같은 앵커에서 억제하는
+    """억제(suppresses)는 검사기 몫이다(rules.yaml R10). 보고한 위반이 같은 위치에서 억제하는
     규칙의 예측이 남아 있으면 입력 오류다. 정답과 맞는지는 보지 않는다.
     """
-    suppressed = defaultdict(set)
+    violations = defaultdict(list)
     for p in predictions:
         if p.outcome == "violation":
-            suppressed[_place(p, catalog)].update(catalog.rules[p.rule_id].suppresses)
+            violations[p.instance_id].append(p)
     for p in predictions:
-        if p.rule_id in suppressed.get(_place(p, catalog), ()):
+        if any(_suppresses(source, p, catalog) for source in violations.get(p.instance_id, ())):
             raise InputError(f"{p.source}: suppresses로 억제됐어야 할 {p.rule_id} 예측이 남아 있습니다")
 
 
-def _suppressed_by_correct_violations(matching: Matching, catalog: Catalog) -> dict:
-    """위치 -> 놓침으로 세지 않을 rule_id. 위반 정답과 맞은 위반 예측의 억제만 인정한다.
+def _correct_violations(matching: Matching) -> dict:
+    """문서 -> 위반 정답과 맞은 위반 예측. 이 예측의 억제만 인정한다.
 
     억제하는 쪽이 오탐이면(또는 라벨이 없어 확인할 수 없으면) 억제된 규칙의 정답은 그대로 채점한다.
     그렇지 않으면 잘못된 지적이 진짜 위반의 놓침을 가린다.
     """
-    hidden = defaultdict(set)
+    found = defaultdict(list)
     for a, p in matching.pairs:
         if a.expected == VIOLATION and p.outcome == "violation":
-            hidden[_place(p, catalog)].update(catalog.rules[p.rule_id].suppresses)
-    return hidden
+            found[p.instance_id].append(p)
+    return found
 
 
 def _excluded(exclusions: Sequence[Exclusion], items: Sequence, catalog: Catalog) -> list:

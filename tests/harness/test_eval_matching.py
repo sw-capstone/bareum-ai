@@ -172,6 +172,37 @@ def test_tie_between_different_answers_is_refused(run):
         run([fmt04("i1", 0, 10), fmt04("i2", 0, 10, expected="compliant")], [predicted_span(0, 10)])
 
 
+def test_tie_between_answers_that_give_the_same_result_is_allowed(run):
+    # 어느 쪽에 배정해도 맞춘 정답 하나, 놓친 정답 하나다.
+    result = run([fmt04("i1", 0, 8), fmt04("i2", 2, 10)], [predicted_span(0, 10)])
+    assert len(result.pairs) == 1
+    assert len(result.unmatched_answers) == 1
+
+
+@pytest.mark.parametrize("over", [{"expected": "compliant"}, {"provenance": "injection"}])
+def test_tie_between_answers_with_different_values_is_refused(run, over):
+    with pytest.raises(AmbiguousTieError, match="IoU"):
+        run([fmt04("i1", 0, 8), fmt04("i2", 2, 10, **over)], [predicted_span(0, 10)])
+
+
+def test_tie_that_changes_a_later_match_is_refused(run):
+    # 예측 [0,10)을 i1에 주면 [4,12)가 i2와 맞고, i2에 주면 i1과는 기준에 못 미쳐 남는다.
+    with pytest.raises(AmbiguousTieError, match="IoU"):
+        run(
+            [fmt04("i1", 0, 8), fmt04("i2", 2, 10)], [predicted_span(0, 10), predicted_span(4, 12)]
+        )
+
+
+def test_tie_between_answers_that_can_be_suppressed_is_refused(run):
+    # FMT-01은 남은 정답의 위치에 따라 억제 여부가 달라질 수 있다.
+    answers = [
+        answer("i1", "FMT-01", {"spans": [span(0, 5)]}),
+        answer("i2", "FMT-01", {"spans": [span(5, 10)]}),
+    ]
+    with pytest.raises(AmbiguousTieError, match="IoU"):
+        run(answers, [prediction("FMT-01", {"spans": [span(0, 10)]})])
+
+
 def test_tie_that_no_longer_matters_is_ignored(run):
     # i1은 IoU 1 쌍에 먼저 배정되므로, 낮은 IoU의 동점은 배정에 영향이 없다.
     result = run(

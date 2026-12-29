@@ -42,6 +42,11 @@ def labels(found) -> Labels:
     return Labels(found.answers, found.holds, found.coverage, found.excluded)
 
 
+def within(start, end) -> dict:
+    """문장 규칙의 위치. 구간 하나다."""
+    return {"spans": [span(start, end)]}
+
+
 def cases(result) -> list[Case]:
     return [s.case for s in result.cases]
 
@@ -150,6 +155,32 @@ def test_suppression_needs_the_same_anchor_in_the_same_document(run, elsewhere):
     )
     assert cases(result) == [Case(VIOLATION, VIOLATION), Case(VIOLATION, COMPLIANT)]
     assert result.suppressed == 0
+
+
+def test_suppression_follows_overlap_like_sentence_matching(run):
+    result = run(
+        [answer("i1", "FMT-07", within(10, 15)), answer("i2", "FMT-01", within(10, 15))],
+        [prediction("FMT-07", within(0, 50))],
+    )
+    assert cases(result) == [Case(VIOLATION, VIOLATION)]
+    assert result.suppressed == 1
+
+
+def test_suppression_does_not_reach_a_position_that_only_touches(run):
+    result = run(
+        [answer("i1", "FMT-07", within(10, 15)), answer("i2", "FMT-01", within(15, 20))],
+        [prediction("FMT-07", within(10, 15))],
+    )
+    assert cases(result) == [Case(VIOLATION, VIOLATION), Case(VIOLATION, COMPLIANT)]
+    assert result.suppressed == 0
+
+
+def test_overlapping_prediction_that_should_have_been_suppressed_is_an_input_error(run):
+    with pytest.raises(InputError, match="suppresses"):
+        run(
+            [answer("i1", "FMT-07", within(10, 15))],
+            [prediction("FMT-07", within(0, 50)), prediction("FMT-01", within(10, 15))],
+        )
 
 
 def test_suppression_does_not_pass_through_an_unreported_rule(run):
@@ -274,6 +305,35 @@ def test_hold_label_takes_out_the_matching_prediction(run):
     )
     assert cases(result) == [Case(COMPLIANT, HOLD)]
     assert result.hold_label == 1
+
+
+def test_hold_label_takes_out_every_overlapping_prediction(run):
+    result = run(
+        [answer("i1", anchor=within(0, 50), expected="hold")],
+        [prediction(anchor=within(0, 10)), prediction(anchor=within(20, 30))],
+    )
+    assert (cases(result), result.hold_label) == ([], 2)
+
+
+def test_prediction_over_two_hold_labels_is_taken_out_once(run):
+    result = run(
+        [
+            answer("i1", anchor=within(0, 5), expected="hold"),
+            answer("i2", anchor=within(5, 10), expected="hold"),
+        ],
+        [prediction(anchor=within(0, 10))],
+    )
+    assert (cases(result), result.hold_label) == ([], 1)
+
+
+def test_hold_label_keeps_the_min_iou_of_the_scope(run):
+    result = run(
+        [answer("i1", "FMT-04", span(0, 10), expected="hold")],
+        [prediction("FMT-04", span(0, 4))],
+        covered=("FMT-04",),
+    )
+    assert cases(result) == [Case(COMPLIANT, VIOLATION)]
+    assert result.hold_label == 0
 
 
 def test_hold_label_does_not_take_a_prediction_from_a_real_answer(run, catalog):
